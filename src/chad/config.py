@@ -4,12 +4,16 @@ Configuration lives in optional ``chad.toml`` files discovered upward from
 the workspace, with explicit CLI flags taking precedence. Secrets are never
 stored in configuration files: only environment-variable references are
 supported if the feature is needed later.
+
+Invalid configuration raises :class:`ConfigError` naming the offending
+field and the expected format, without echoing the configured value, so
+errors stay actionable and safe to print (issue #65).
 """
 
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 CONFIG_NAME = "chad.toml"
@@ -30,6 +34,12 @@ _INTEGER_KEYS = (
 )
 
 _STRING_KEYS = ("provider", "model", "log_level")
+
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+class ConfigError(ValueError):
+    """Raised when configuration is unreadable or fails validation."""
 
 
 @dataclass(frozen=True)
@@ -56,21 +66,52 @@ def _find_config_file(workspace_root: Path) -> Path | None:
 
 
 def _load_toml(config_path: Path) -> dict:
-    with config_path.open("rb") as handle:
-        return tomllib.load(handle)
+    try:
+        with config_path.open("rb") as handle:
+            return tomllib.load(handle)
+    except tomllib.TOMLDecodeError:
+        raise ConfigError(
+            f"invalid config: {config_path} is not valid TOML"
+        ) from None
+    except OSError as exc:
+        raise ConfigError(
+            f"invalid config: cannot read {config_path}: {exc.strerror or exc}"
+        ) from None
+
+
+def _validate_string(key: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"invalid config: {key} must be a non-empty string")
+    text = value.strip()
+    if key == "log_level":
+        text = text.upper()
+        if text not in _LOG_LEVELS:
+            raise ConfigError(
+                "invalid config: log_level must be one of "
+                + ", ".join(_LOG_LEVELS)
+            )
+    return text
+
+
+def _validate_positive_int(key: str, value: object) -> int:
+    # ``type(...) is int`` rejects bool, which TOML parses distinctly and
+    # which is never a meaningful run limit.
+    if type(value) is not int or value <= 0:
+        raise ConfigError(f"invalid config: {key} must be a positive integer")
+    return value
 
 
 def _apply_section(config: Config, section: dict) -> Config:
     updates: dict = {}
     for key in _STRING_KEYS:
         if key in section:
-            updates[key] = str(section[key])
+            updates[key] = _validate_string(key, section[key])
     for key in _INTEGER_KEYS:
         if key in section:
-            updates[key] = int(section[key])
+            updates[key] = _validate_positive_int(key, section[key])
     if not updates:
         return config
-    return Config(**{**config.__dict__, **updates})
+    return replace(config, **updates)
 
 
 def load_config(
@@ -81,6 +122,10 @@ def load_config(
 
     Order (lowest to highest): built-in defaults -> ``chad.toml`` discovered
     upward from the workspace -> explicitly passed ``config_path``.
+
+    Raises :class:`ConfigError` for unreadable files, malformed TOML, a
+    non-table ``[chad]`` section, or values of the wrong type/range.
+    Unknown keys are ignored for forward compatibility.
     """
     root = Path(workspace_root).resolve() if workspace_root else Path.cwd().resolve()
 
@@ -97,7 +142,8 @@ def load_config(
     for source in sources:
         data = _load_toml(source)
         section = data.get("chad", {}) if isinstance(data, dict) else {}
-        if isinstance(section, dict):
-            config = _apply_section(config, section)
+        if not isinstance(section, dict):
+            raise ConfigError("invalid config: [chad] must be a TOML table")
+        config = _apply_section(config, section)
 
     return config

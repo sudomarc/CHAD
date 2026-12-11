@@ -1,9 +1,10 @@
 """Command-line interface entry point for CHAD.
 
-The first usable slice (M1) installs a ``chad`` command, prints version and
-help, loads optional configuration, and initializes structured logging.
-Starting an agent task (``chad run <task>``) is intentionally rejected with
-a clear error until the bounded agent runtime exists.
+The ``chad`` command prints version and help, loads optional configuration,
+initializes structured logging, executes agent tasks through the bounded
+runtime (``chad run <task>``), and can launch the terminal UI (``chad tui``).
+Invalid configuration is reported as a clean one-line error with exit code 2
+instead of a traceback (issue #65).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from chad.runtime.tools import Tool, ToolRegistry
 
 from . import __version__
-from .config import load_config
+from .config import ConfigError, load_config
 from .logging import get_logger, setup_logging
 
 
@@ -272,7 +273,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup_logging(verbose=args.verbose)
     logger = get_logger("cli")
 
-    config = load_config(workspace_root=args.workspace, config_path=args.config)
+    try:
+        config = load_config(
+            workspace_root=args.workspace, config_path=args.config
+        )
+    except ConfigError as exc:
+        print(f"chad: {exc}", file=sys.stderr)
+        return 2
     logger.info(
         "chad %s starting (workspace=%s, provider=%s, model=%s)",
         __version__,

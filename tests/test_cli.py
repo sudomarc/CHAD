@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from chad import __version__
@@ -38,6 +40,26 @@ class CliTests(unittest.TestCase):
         code, out, _ = self.run_main([])
         self.assertEqual(code, 0)
         self.assertIn("run", out)
+
+    def test_invalid_config_exits_2_without_traceback_or_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "chad.toml").write_text(
+                "[chad]\nprovider = 12345\n", encoding="utf-8"
+            )
+            code, _out, err = self.run_main(["--workspace", tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("provider", err)
+        self.assertNotIn("12345", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_missing_explicit_config_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, _out, err = self.run_main(
+                ["--workspace", tmp, "--config", str(Path(tmp) / "missing.toml")]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("invalid config", err)
+        self.assertNotIn("Traceback", err)
 
     def test_run_executes_task_with_fake_provider(self):
         code, out, _err = self.run_main(["run", "list the workspace files"])

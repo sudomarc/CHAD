@@ -104,9 +104,8 @@ class ConfigTests(unittest.TestCase):
             "limit must not be negative": "[chad]\nmax_output_bytes = -1\n",
         }
         for name, text in cases.items():
-            with self.subTest(name=name):
-                with self.assertRaises(ConfigError):
-                    self.load_from(text)
+            with self.subTest(name=name), self.assertRaises(ConfigError):
+                self.load_from(text)
 
     def test_error_message_does_not_echo_the_value(self):
         with self.assertRaises(ConfigError) as caught:
@@ -123,12 +122,11 @@ class ConfigTests(unittest.TestCase):
             self.load_from('chad = "not-a-table"\n')
 
     def test_missing_explicit_config_raises_config_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ConfigError):
-                load_config(
-                    workspace_root=tmp,
-                    config_path=Path(tmp) / "missing.toml",
-                )
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ConfigError):
+            load_config(
+                workspace_root=tmp,
+                config_path=Path(tmp) / "missing.toml",
+            )
 
 
 if __name__ == "__main__":

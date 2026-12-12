@@ -134,7 +134,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             discovered = root / "chad.toml"
-            discovered.write_text('[chad]\\nprovider = "nvidia"\\n', encoding="utf-8")
+            discovered.write_text('[chad]\nprovider = "nvidia"\n', encoding="utf-8")
             explicit = root / "custom.toml"
             self.assertEqual(resolve_config_path(root), discovered.resolve())
             self.assertEqual(
@@ -153,9 +153,9 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "chad.toml"
             path.write_text(
-                '[chad]\\nprovider = "openai"\\nmodel = "old-model"\\n'
-                'max_iterations = 7\\nlog_level = "DEBUG"\\n\\n'
-                '[other]\\nkeep = "yes"\\n',
+                '[chad]\nprovider = "openai"\nmodel = "old-model"\n'
+                'max_iterations = 7\nlog_level = "DEBUG"\n\n'
+                '[other]\nkeep = "yes"\n',
                 encoding="utf-8",
             )
             result = save_provider_model(path, "nvidia", "nvidia/example-model")
@@ -165,7 +165,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(loaded.model, "nvidia/example-model")
             self.assertEqual(loaded.max_iterations, 7)
             self.assertEqual(loaded.log_level, "DEBUG")
-            self.assertIn('[other]\\nkeep = "yes"', path.read_text(encoding="utf-8"))
+            self.assertIn('[other]\nkeep = "yes"', path.read_text(encoding="utf-8"))
 
     def test_save_provider_model_creates_private_config_when_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,7 +179,7 @@ class ConfigTests(unittest.TestCase):
     def test_save_provider_model_rejects_invalid_toml_without_overwriting(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "chad.toml"
-            original = "[chad\\nprovider = "
+            original = "[chad\nprovider = "
             path.write_text(original, encoding="utf-8")
             with self.assertRaises(ConfigError):
                 save_provider_model(path, "nvidia", "nvidia/example-model")

@@ -63,7 +63,6 @@ class CliTests(unittest.TestCase):
         self.assertIn("invalid config", err)
         self.assertNotIn("Traceback", err)
 
-
     def test_nvidia_provider_uses_nvidia_api_key_from_environment(self):
         config = Config(workspace_root=Path.cwd(), provider="nvidia")
         with patch.dict("os.environ", {"NVIDIA_API_KEY": "nvapi-test"}):

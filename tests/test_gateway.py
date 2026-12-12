@@ -189,7 +189,6 @@ class GoogleTests(unittest.TestCase):
             provider.request("m", (), ())
 
 
-
 class NvidiaNIMTests(unittest.TestCase):
     @patch("chad.gateway.openai.post_json")
     def test_mocked_uses_nvidia_catalog_endpoint_and_bearer_key(self, mock_post):
@@ -212,7 +211,11 @@ class NvidiaNIMTests(unittest.TestCase):
             ]
         }
         provider = NvidiaNIMProvider(api_key="nvapi-test")
-        response = provider.request("nvidia/nemotron-3.5-lightning-30b-a3b", (_msg("user", "hi"),), ())
+        response = provider.request(
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            (_msg("user", "hi"),),
+            (),
+        )
 
         self.assertEqual(response.content, "Nemotron reply")
         self.assertEqual(response.tool_calls[0].name, "read")

@@ -65,10 +65,10 @@ sudo apt remove chad
 Utilise cette méthode si ton architecture n'est pas `amd64`, ou si APT ne présente aucune version candidate pour CHAD.
 
 1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et relève la version affichée.
-2. Remplace `0.1.2` ci-dessous par cette version, puis télécharge et installe le paquet :
+2. Remplace `0.1.3` ci-dessous par cette version, puis télécharge et installe le paquet :
 
 ```bash
-VERSION="0.1.2"
+VERSION="0.1.3"
 curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${VERSION}_all.deb"
 sudo apt install "./chad_${VERSION}_all.deb"
 ```

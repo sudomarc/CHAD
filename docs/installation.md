@@ -104,8 +104,19 @@ pipx inject chad "textual>=8.0"
 ```bash
 chad --version
 chad --help
-chad run "Inspecte ce dépôt et résume sa structure"
+chad tui
 ```
+
+Dans la TUI, utilise :
+
+- `/provider` : charge les modèles du fournisseur configuré (NVIDIA NIM par défaut si aucun fournisseur n'est défini).
+- `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : parcourt un catalogue précis.
+- `/provider providers` : affiche les catalogues disponibles.
+- `/provider use 1` : enregistre le modèle numéro 1 dans `chad.toml`.
+
+Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un tarif de référence à zéro, pas une garantie d'accès illimité ou de disponibilité sur ton compte. Les modèles sans prix publié apparaissent comme « tarif inconnu ». L'accès gratuit NVIDIA reste un accès d'essai/prototypage avec limites et conditions de production.
+
+La sélection modifie `chad.toml` pour les prochains `chad run`. La TUI actuelle reste un shell autonome et n'exécute pas encore l'agent directement.
 
 Sans fournisseur configuré, CHAD utilise son fournisseur fictif de test. Pour appeler un vrai modèle, configure un fournisseur dans `chad.toml` et définis la variable d'environnement API correspondante. Ne stocke jamais de clé API dans le dépôt.
 

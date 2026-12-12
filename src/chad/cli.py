@@ -254,15 +254,16 @@ def run_task(args, config) -> int:
     return 2
 
 
-def run_tui(args) -> int:
-    """Launch the Textual TUI shell.
-
-    Textual is imported lazily so the core package stays installable without
-    the TUI dependency (see the ``tui`` extra in pyproject.toml).
-    """
+def run_tui(args, config) -> int:
+    """Launch the Textual TUI shell with the active provider configuration."""
     from .tui.app import ChadApp
 
-    app = ChadApp()
+    app = ChadApp(
+        provider=config.provider,
+        model=config.model,
+        workspace_root=config.workspace_root,
+        config_path=args.config,
+    )
     return int(app.run() or 0)
 
 
@@ -300,7 +301,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_task(args, config)
 
     if args.command == "tui":
-        return run_tui(args)
+        return run_tui(args, config)
 
     return 0
 

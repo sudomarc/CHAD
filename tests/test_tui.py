@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+import tomllib
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from textual.widgets import Input, Static
 
+from chad.gateway.catalog import CatalogModel, ProviderCatalog
 from chad.tui.app import ChadApp, StatusBar, Transcript
 
 
@@ -53,6 +58,45 @@ class TuiAppTests(unittest.TestCase):
         self.assertIsNone(app.runtime)
         self.assertIsNone(app._on_submit)
         self.assertIsNone(app._on_cancel)
+
+    def test_provider_command_fetches_catalog_and_persists_selected_model(self):
+        asyncio.run(self._provider_selection())
+
+    async def _provider_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = ProviderCatalog(
+                provider="nvidia",
+                provider_name="NVIDIA NIM",
+                models=(
+                    CatalogModel(
+                        id="nvidia/free-model",
+                        name="Free model",
+                        input_price=0,
+                        output_price=0,
+                        tool_call=True,
+                    ),
+                ),
+                live_inventory_verified=True,
+            )
+            app = ChadApp(workspace_root=tmp)
+            with patch("chad.tui.app.fetch_provider_catalog", return_value=catalog):
+                async with app.run_test() as pilot:
+                    command_input = app.query_one("#command-input", Input)
+                    command_input.value = "/provider"
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    self.assertEqual(app._provider_catalog, catalog)
+                    self.assertEqual(app.current_provider, "nvidia")
+
+                    command_input.value = "/provider use 1"
+                    await pilot.press("enter")
+                    await pilot.pause()
+
+            config_text = (Path(tmp) / "chad.toml").read_text(encoding="utf-8")
+            config = tomllib.loads(config_text)
+            self.assertEqual(config["chad"]["provider"], "nvidia")
+            self.assertEqual(config["chad"]["model"], "nvidia/free-model")
+            self.assertNotIn("NVIDIA_API_KEY", config_text)
 
 
 if __name__ == "__main__":

@@ -57,3 +57,19 @@ completed responses only.
 
 The current TUI is still a standalone shell. Provider configuration is used by
 `chad run`; it does not yet make `chad tui` execute agent tasks.
+
+
+## Interactive model browser
+
+The Textual TUI supports these slash commands:
+
+- `/provider` loads the configured provider's catalogue, or NVIDIA NIM by default.
+- `/provider <provider>` loads a specific catalogue.
+- `/provider providers` lists supported catalogue sources.
+- `/provider use <number>` writes the chosen provider/model to the active `chad.toml`.
+
+Provider model prices are sourced from Models.dev and expressed in USD per million tokens. Models with zero input and output prices are grouped as free; priced models are grouped as paid; missing or partial pricing is grouped as unknown. The catalogue is reference metadata, not a live quote for a user's account or plan.
+
+NVIDIA model IDs are also fetched from the public NIM API Catalog `GET /v1/models` endpoint. Those live IDs are joined with Models.dev price metadata; a live model without a matching price record remains unknown. A zero price for NVIDIA represents a trial/prototyping offer subject to eligibility and limits; production use may require an NVIDIA AI Enterprise license.
+
+The selected provider/model is saved without storing API keys. The current TUI remains a standalone shell; the selection applies to subsequent `chad run` commands.

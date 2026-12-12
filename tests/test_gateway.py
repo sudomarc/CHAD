@@ -15,6 +15,7 @@ from chad.gateway import (
     Gateway,
     GoogleProvider,
     LapisLLMProvider,
+    NvidiaNIMProvider,
     OpenAIProvider,
 )
 from chad.gateway.capabilities import Capabilities, capabilities_for
@@ -186,6 +187,60 @@ class GoogleTests(unittest.TestCase):
         provider = GoogleProvider(api_key="sk-google")
         with self.assertRaises(GatewayError):
             provider.request("m", (), ())
+
+
+class NvidiaNIMTests(unittest.TestCase):
+    @patch("chad.gateway.openai.post_json")
+    def test_mocked_uses_nvidia_catalog_endpoint_and_bearer_key(self, mock_post):
+        mock_post.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "Nemotron reply",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "function": {
+                                    "name": "read",
+                                    "arguments": '{"path": "README.md"}',
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        provider = NvidiaNIMProvider(api_key="nvapi-test")
+        response = provider.request(
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            (_msg("user", "hi"),),
+            (),
+        )
+
+        self.assertEqual(response.content, "Nemotron reply")
+        self.assertEqual(response.tool_calls[0].name, "read")
+        args, _kwargs = mock_post.call_args
+        self.assertEqual(args[0], "nvidia")
+        self.assertEqual(
+            args[1],
+            "https://integrate.api.nvidia.com/v1/chat/completions",
+        )
+        self.assertEqual(args[2]["Authorization"], "Bearer nvapi-test")
+        self.assertFalse(args[3]["stream"])
+
+    @patch("chad.gateway.openai.post_json")
+    def test_missing_api_key_names_nvidia_environment_variable(self, mock_post):
+        provider = NvidiaNIMProvider(api_key=None)
+        with self.assertRaisesRegex(GatewayError, "NVIDIA_API_KEY"):
+            provider.request("nvidia/nemotron-3.5-lightning-30b-a3b", (), ())
+        mock_post.assert_not_called()
+
+    def test_capabilities_report_nvidia_provider(self):
+        capabilities = NvidiaNIMProvider(api_key="nvapi-test").capabilities_for(
+            "nvidia/nemotron-3.5-lightning-30b-a3b"
+        )
+        self.assertEqual(capabilities.provider, "nvidia")
+        self.assertTrue(capabilities.tool_calling)
 
 
 if __name__ == "__main__":

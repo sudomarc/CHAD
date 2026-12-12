@@ -93,6 +93,7 @@ def _build_provider(config):
         FakeProvider,
         GoogleProvider,
         LapisLLMProvider,
+        NvidiaNIMProvider,
         OpenAIProvider,
     )
     from chad.gateway.errors import GatewayError
@@ -111,6 +112,9 @@ def _build_provider(config):
         ),
         "lapisllm": lambda: LapisLLMProvider(
             api_key=os.getenv("LAPISLLM_API_KEY"), base_url=None
+        ),
+        "nvidia": lambda: NvidiaNIMProvider(
+            api_key=os.getenv("NVIDIA_API_KEY"), base_url=None
         ),
     }
 

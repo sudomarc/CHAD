@@ -137,13 +137,13 @@ def _fetch_nvidia_inventory(timeout: float) -> tuple[str, ...]:
     if not isinstance(data, list):
         raise CatalogError("NVIDIA inventory response has an unexpected format.")
 
-    model_ids = {
-        item.get("id")
-        for item in data
-        if isinstance(item, dict)
-        and isinstance(item.get("id"), str)
-        and item["id"].strip()
-    }
+    model_ids: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if isinstance(model_id, str) and model_id.strip():
+            model_ids.add(model_id)
     return tuple(sorted(model_ids))
 
 

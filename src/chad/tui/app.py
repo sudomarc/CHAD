@@ -1,4 +1,4 @@
-"""CHAD terminal UI shell (Textual).
+""""CHAD terminal UI shell (Textual).
 
 Provides a transcript view, user input, a status line, and cancellation.
 The shell is runtime-agnostic: an optional ``runtime`` object may be attached
@@ -53,7 +53,7 @@ class Transcript(VerticalScroll):
 
     def add(self, text: str, kind: str = "system") -> None:
         stamp = f"[{_now()}]"
-        line = Static(f"{stamp}  {text}", classes=kind, expand=True)
+        line = Static(f"{stamp}  {text}", classes=kind, expand=True, markup=False)
         self.mount(line)
         self.scroll_end(animate=False)
 
@@ -79,6 +79,11 @@ class StatusBar(Static):
     """
 
     status = reactive("idle")
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        # Status text contains literal square-bracket timestamps. Do not parse
+        # them as Rich markup (e.g. "[22:33:54]" is not a style tag).
+        super().__init__(*args, markup=False, **kwargs)
 
     def watch_status(self, status: str) -> None:
         self.remove_class("running", "waiting", "error")

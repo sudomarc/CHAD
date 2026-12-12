@@ -359,6 +359,7 @@ class ChadApp(App):
             "Pricing source: Models.dev · USD per 1M tokens. Prices are reference data, not account-specific quotes.",
         ]
         if catalog.provider == "nvidia":
+            lines.append("NVIDIA $0 entries are trial/prototyping access, subject to eligibility and limits; production use may require an NVIDIA AI Enterprise license.")
             if catalog.live_inventory_verified:
                 lines.append("Inventory: live NVIDIA API Catalog model list.")
             else:
@@ -407,7 +408,8 @@ class ChadApp(App):
             lines.append("Models marked 'tools: no' cannot be selected for CHAD's coding runtime.")
         transcript.add("\n".join(lines), kind="runtime")
 
-    def _dispatch(self, text: str) -> None        status = self.query_one("#status", StatusBar)
+    def _dispatch(self, text: str) -> None:
+        status = self.query_one("#status", StatusBar)
         if self.runtime is not None and hasattr(self.runtime, "submit"):
             status.status = "running"
             self._running = True

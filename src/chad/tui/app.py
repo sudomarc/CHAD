@@ -80,11 +80,6 @@ class StatusBar(Static):
 
     status = reactive("idle")
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        # Status text contains literal square-bracket timestamps. Do not parse
-        # them as Rich markup (e.g. "[22:33:54]" is not a style tag).
-        super().__init__(*args, markup=False, **kwargs)
-
     def watch_status(self, status: str) -> None:
         self.remove_class("running", "waiting", "error")
         if status in {"running", "waiting", "error"}:
@@ -154,7 +149,7 @@ class ChadApp(App):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Transcript(id="transcript")
-        yield StatusBar(id="status")
+        # Status timestamps use square brackets; keep them out of Rich markup.\n        yield StatusBar(id="status", markup=False)
         with Vertical(id="input-container"):
             yield Input(placeholder="Type a task and press Enter…", id="command-input")
         yield Footer()

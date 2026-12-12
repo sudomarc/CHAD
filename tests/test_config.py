@@ -14,6 +14,8 @@ from chad.config import (
     DEFAULT_MAX_WALL_CLOCK_SECONDS,
     ConfigError,
     load_config,
+    resolve_config_path,
+    save_provider_model,
 )
 
 _TOML = """[chad]
@@ -127,6 +129,61 @@ class ConfigTests(unittest.TestCase):
                 workspace_root=tmp,
                 config_path=Path(tmp) / "missing.toml",
             )
+
+    def test_resolve_config_path_prefers_explicit_then_discovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            discovered = root / "chad.toml"
+            discovered.write_text('[chad]\\nprovider = "nvidia"\\n', encoding="utf-8")
+            explicit = root / "custom.toml"
+            self.assertEqual(resolve_config_path(root), discovered.resolve())
+            self.assertEqual(
+                resolve_config_path(root, explicit),
+                explicit.resolve(),
+            )
+
+    def test_resolve_config_path_creates_default_target_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = resolve_config_path(root)
+            self.assertEqual(target, (root / "chad.toml").resolve())
+            self.assertFalse(target.exists())
+
+    def test_save_provider_model_preserves_other_settings_and_uses_atomic_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chad.toml"
+            path.write_text(
+                '[chad]\\nprovider = "openai"\\nmodel = "old-model"\\n'
+                'max_iterations = 7\\nlog_level = "DEBUG"\\n\\n'
+                '[other]\\nkeep = "yes"\\n',
+                encoding="utf-8",
+            )
+            result = save_provider_model(path, "nvidia", "nvidia/example-model")
+            loaded = load_config(config_path=result)
+
+            self.assertEqual(loaded.provider, "nvidia")
+            self.assertEqual(loaded.model, "nvidia/example-model")
+            self.assertEqual(loaded.max_iterations, 7)
+            self.assertEqual(loaded.log_level, "DEBUG")
+            self.assertIn('[other]\\nkeep = "yes"', path.read_text(encoding="utf-8"))
+
+    def test_save_provider_model_creates_private_config_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chad.toml"
+            save_provider_model(path, "nvidia", "nvidia/example-model")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            loaded = load_config(config_path=path)
+            self.assertEqual(loaded.provider, "nvidia")
+            self.assertEqual(loaded.model, "nvidia/example-model")
+
+    def test_save_provider_model_rejects_invalid_toml_without_overwriting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chad.toml"
+            original = "[chad\\nprovider = "
+            path.write_text(original, encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                save_provider_model(path, "nvidia", "nvidia/example-model")
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

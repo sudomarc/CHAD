@@ -20,6 +20,7 @@ from .fake import FakeProvider
 from .google import GoogleProvider
 from .lapis import LapisLLMProvider
 from .openai import OpenAIProvider
+from .nvidia import NvidiaNIMProvider
 from .provider_contract import ModelResponse, Provider
 from .registry import Gateway, ProviderRegistration
 
@@ -34,6 +35,7 @@ __all__ = [
     "InvalidRequestError",
     "LapisLLMProvider",
     "ModelResponse",
+    "NvidiaNIMProvider",
     "OpenAIProvider",
     "Provider",
     "ProviderError",

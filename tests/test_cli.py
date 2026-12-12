@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from chad import __version__
-from chad.cli import main
+from chad.cli import _build_provider, main
+from chad.config import Config
+from chad.gateway import NvidiaNIMProvider
 
 
 class CliTests(unittest.TestCase):
@@ -60,6 +62,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("invalid config", err)
         self.assertNotIn("Traceback", err)
+
+
+    def test_nvidia_provider_uses_nvidia_api_key_from_environment(self):
+        config = Config(workspace_root=Path.cwd(), provider="nvidia")
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "nvapi-test"}):
+            provider = _build_provider(config)
+        self.assertIsInstance(provider, NvidiaNIMProvider)
+        self.assertEqual(provider.api_key, "nvapi-test")
+        self.assertEqual(
+            provider.base_url,
+            "https://integrate.api.nvidia.com/v1",
+        )
 
     def test_run_executes_task_with_fake_provider(self):
         code, out, _err = self.run_main(["run", "list the workspace files"])

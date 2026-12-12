@@ -21,6 +21,7 @@ from chad.runtime.contracts import ToolCall
 class OpenAIProvider:
     name = "openai"
     base_url = "https://api.openai.com/v1"
+    api_key_env = "OPENAI_API_KEY"
 
     def __init__(
         self,
@@ -35,7 +36,7 @@ class OpenAIProvider:
     def capabilities_for(self, model: str) -> Capabilities:
         return Capabilities(
             model=model,
-            provider="openai",
+            provider=self.name,
             streaming=False,
             tool_calling=True,
         )
@@ -47,7 +48,7 @@ class OpenAIProvider:
         tool_schemas: tuple,
     ) -> ModelResponse:
         if not self.api_key:
-            raise GatewayError("openai: API key not configured (OPENAI_API_KEY)")
+            raise GatewayError(f"{self.name}: API key not configured ({self.api_key_env})")
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",

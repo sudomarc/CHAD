@@ -15,6 +15,7 @@ Initial adapter candidates:
 - OpenAI
 - Anthropic
 - Google Gemini
+- NVIDIA NIM (hosted API Catalog, OpenAI-compatible)
 
 Each adapter is independently testable with mocked HTTP/API responses. Live integration tests are opt-in and require credentials.
 
@@ -29,3 +30,30 @@ Load secrets from environment variables or an OS credential store. Never store t
 
 ## Model selection
 Allow provider/model selection at session and task level. Routing by task type is a later capability and must remain transparent to the user.
+
+## NVIDIA NIM API Catalog
+
+The hosted NVIDIA API Catalog uses the OpenAI-compatible Chat Completions API.
+CHAD's `nvidia` provider reuses that request contract with the fixed base URL
+`https://integrate.api.nvidia.com/v1` and reads credentials only from
+`NVIDIA_API_KEY`.
+
+Example `chad.toml`:
+
+```toml
+[chad]
+provider = "nvidia"
+model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+```
+
+Set `NVIDIA_API_KEY` in the environment before running CHAD. Never put the
+secret in `chad.toml`, source control, command history, or logs. The model ID
+above is an example from NVIDIA's catalog; check the catalog for current model
+availability and model-specific tool-calling support.
+
+CHAD currently sends non-streaming Chat Completions requests. NVIDIA's hosted
+catalog supports streaming too, but CHAD's provider contract currently returns
+completed responses only.
+
+The current TUI is still a standalone shell. Provider configuration is used by
+`chad run`; it does not yet make `chad tui` execute agent tasks.

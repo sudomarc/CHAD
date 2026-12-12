@@ -119,7 +119,28 @@ provider = "openai"
 model = "MODEL_ID"
 ```
 
-Définis ensuite `OPENAI_API_KEY` dans ton environnement. Le nom du modèle dépend du fournisseur et de ton compte.
+Définis ensuite la variable d'environnement correspondant au fournisseur. Pour NVIDIA NIM (API Catalog), utilise :
+
+```toml
+[chad]
+provider = "nvidia"
+model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+```
+
+Dans le terminal où tu lances CHAD, définis la clé sans la placer dans `chad.toml` :
+
+```bash
+read -rsp "NVIDIA API key: " NVIDIA_API_KEY
+echo
+export NVIDIA_API_KEY
+chad run "Inspecte ce dépôt et résume son architecture"
+```
+
+La clé reste dans l'environnement de ce terminal. Ne la committe pas et ne la partage pas dans un dépôt ou un journal. Le modèle ci-dessus est un exemple : vérifie son identifiant et sa disponibilité dans le catalogue NVIDIA.
+
+Pour OpenAI, Anthropic, Gemini ou LapisLLM, utilise respectivement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` ou `LAPISLLM_API_KEY`. Le nom du modèle dépend du fournisseur et de ton compte.
+
+La configuration des fournisseurs s'applique à `chad run`. La commande `chad tui` reste pour l'instant une interface autonome, sans runtime agent connecté.
 
 ## Dépannage
 

@@ -12,7 +12,6 @@ from unittest.mock import patch
 from textual.widgets import Input, Static
 
 from chad.gateway.catalog import CatalogModel, ProviderCatalog
-
 from chad.tui.app import ChadApp, StatusBar, Transcript
 
 

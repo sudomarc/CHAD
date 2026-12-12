@@ -53,7 +53,7 @@ class Transcript(VerticalScroll):
 
     def add(self, text: str, kind: str = "system") -> None:
         stamp = f"[{_now()}]"
-        line = Static(f"{stamp}  {text}", classes=kind, expand=True)
+        line = Static(f"{stamp}  {text}", classes=kind, expand=True, markup=False)
         self.mount(line)
         self.scroll_end(animate=False)
 
@@ -149,7 +149,8 @@ class ChadApp(App):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Transcript(id="transcript")
-        yield StatusBar(id="status")
+        # Status timestamps use square brackets; keep them out of Rich markup.
+        yield StatusBar(id="status", markup=False)
         with Vertical(id="input-container"):
             yield Input(placeholder="Type a task and press Enter…", id="command-input")
         yield Footer()

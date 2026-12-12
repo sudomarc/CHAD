@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from chad.tui.app import ChadApp, StatusBar, Transcript
 
@@ -36,7 +36,17 @@ class TuiAppTests(unittest.TestCase):
             self.assertIsInstance(status, StatusBar)
             self.assertEqual(input_widget.placeholder, "Type a task and press Enter…")
             self.assertEqual(status.status, "idle")
+
+            # Both timestamps and user text may contain square brackets. They
+            # must remain literal text rather than being parsed as Rich markup.
+            transcript.add("[bold]literal[/bold] [22:33:54]", kind="user")
+            line = transcript.children[-1]
+            self.assertIsInstance(line, Static)
+            self.assertFalse(line._render_markup)
+            self.assertFalse(status._render_markup)
+            status.status = "running"
             await pilot.pause()
+            self.assertEqual(status.status, "running")
 
     def test_no_runtime_means_standalone(self):
         app = ChadApp()

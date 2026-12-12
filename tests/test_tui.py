@@ -1,4 +1,4 @@
-"""Tests for the CHAD TUI shell."""
+""""Tests for the CHAD TUI shell."""
 
 from __future__ import annotations
 

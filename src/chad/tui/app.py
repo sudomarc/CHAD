@@ -1,4 +1,4 @@
-""""CHAD terminal UI shell (Textual).
+"""CHAD terminal UI shell (Textual).
 
 Provides a transcript view, user input, a status line, and cancellation.
 The shell is runtime-agnostic: an optional ``runtime`` object may be attached

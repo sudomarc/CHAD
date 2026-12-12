@@ -19,8 +19,8 @@ from .errors import (
 from .fake import FakeProvider
 from .google import GoogleProvider
 from .lapis import LapisLLMProvider
-from .openai import OpenAIProvider
 from .nvidia import NvidiaNIMProvider
+from .openai import OpenAIProvider
 from .provider_contract import ModelResponse, Provider
 from .registry import Gateway, ProviderRegistration
 

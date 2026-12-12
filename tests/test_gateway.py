@@ -15,8 +15,8 @@ from chad.gateway import (
     Gateway,
     GoogleProvider,
     LapisLLMProvider,
-    OpenAIProvider,
     NvidiaNIMProvider,
+    OpenAIProvider,
 )
 from chad.gateway.capabilities import Capabilities, capabilities_for
 from chad.gateway.errors import AuthError, GatewayError, InvalidRequestError

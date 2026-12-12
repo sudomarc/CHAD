@@ -93,8 +93,8 @@ def _build_provider(config):
         FakeProvider,
         GoogleProvider,
         LapisLLMProvider,
-        OpenAIProvider,
         NvidiaNIMProvider,
+        OpenAIProvider,
     )
     from chad.gateway.errors import GatewayError
 

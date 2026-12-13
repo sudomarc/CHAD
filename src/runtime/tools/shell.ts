@@ -24,7 +24,7 @@ export type { SandboxPolicy } from '../permissions/sandbox.js';
 const ShellSchema = z.object({
   command: z.array(z.string()).min(1).describe('Command and arguments (array, never a shell string)'),
   cwd: z.string().optional().describe('Working directory (relative to workspace)'),
-  env: z.record(z.string()).optional().describe('Additional environment variables'),
+  env: z.record(z.string(), z.string()).optional().describe('Additional environment variables'),
   timeoutSeconds: z.number().int().positive().max(300).default(30).describe('Timeout in seconds'),
 });
 
@@ -65,7 +65,7 @@ export class ShellTool extends BaseTool {
       fullArgs = commandArgs;
     }
 
-    return await this.runCommand(fullCommand, fullArgs, cwd, args.env, args.timeoutSeconds, context.abortSignal);
+    return await this.runCommand(fullCommand, fullArgs, cwd, args.env as Record<string, string> | undefined, args.timeoutSeconds, context.abortSignal);
   }
 
   private buildBwrapArgs(cwd: string): string[] {

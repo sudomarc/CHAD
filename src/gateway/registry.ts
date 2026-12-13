@@ -13,6 +13,11 @@ import type {
 } from './contracts.js';
 import type { ModelResponse, ToolSchema, StreamChunk } from './contracts.js';
 import type { Message, ToolCall } from '../domain/contracts.js';
+import { AnthropicProvider } from './adapters/anthropic.js';
+import { OpenAIProvider } from './adapters/openai.js';
+import { GoogleProvider } from './adapters/google.js';
+import { NvidiaNIMProvider } from './adapters/nvidia.js';
+import { LapisLLMProvider } from './adapters/lapisllm.js';
 
 // ============================================================================
 // Fake Provider (for testing)
@@ -89,6 +94,15 @@ export class ProviderRegistryImpl implements ProviderRegistry {
       timeout: 60000,
     });
   }
+
+  initializeBuiltins(): void {
+    this.register('fake', () => new FakeProvider());
+    this.register('anthropic', (config) => new AnthropicProvider(config));
+    this.register('openai', (config) => new OpenAIProvider(config));
+    this.register('google', (config) => new GoogleProvider(config));
+    this.register('nvidia', (config) => new NvidiaNIMProvider(config));
+    this.register('lapisllm', (config) => new LapisLLMProvider(config));
+  }
 }
 
 // ============================================================================
@@ -100,8 +114,7 @@ let globalRegistry: ProviderRegistryImpl | null = null;
 export function getProviderRegistry(): ProviderRegistryImpl {
   if (!globalRegistry) {
     globalRegistry = new ProviderRegistryImpl();
-    // Register built-in providers (will be replaced by real adapters)
-    globalRegistry.register('fake', () => new FakeProvider());
+    globalRegistry.initializeBuiltins();
   }
   return globalRegistry;
 }

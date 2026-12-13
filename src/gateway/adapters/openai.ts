@@ -1,0 +1,301 @@
+/**
+ * OpenAI Chat Completions API adapter (also used for NVIDIA, LapisLLM, and other OpenAI-compatible APIs).
+ */
+
+import type {
+  Provider,
+  ProviderCapabilities,
+  ProviderConfig,
+  ModelResponse,
+  StreamChunk,
+  ToolSchema,
+  ToolCall,
+} from '../contracts.js';
+import type { Message, ToolCallId } from '../../domain/contracts.js';
+
+const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+
+export class OpenAIProvider implements Provider {
+  readonly name = 'openai' as const;
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly timeout: number;
+  private readonly extraHeaders: Readonly<Record<string, string>>;
+
+  constructor(config: ProviderConfig) {
+    if (!config.apiKey) {
+      throw new Error('OpenAI API key is required (OPENAI_API_KEY)');
+    }
+    this.apiKey = config.apiKey;
+    this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.timeout = config.timeout ?? 60000;
+    this.extraHeaders = config.extraHeaders ?? {};
+  }
+
+  capabilitiesFor(model: string): ProviderCapabilities {
+    return {
+      model: model as any,
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: true,
+      structuredOutput: true,
+      maxTokens: 4096,
+      contextWindow: 128000, // Varies by model
+    };
+  }
+
+  async request(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse> {
+    const body: Record<string, unknown> = {
+      model,
+      messages: this.formatMessages(messages),
+      stream: false,
+    };
+
+    if (tools.length > 0) {
+      body.tools = tools.map(t => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.inputSchema,
+        },
+      }));
+    }
+
+    const response = await this.post('/chat/completions', body);
+    return this.parseResponse(response, model);
+  }
+
+  async *streamRequest(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk> {
+    const body: Record<string, unknown> = {
+      model,
+      messages: this.formatMessages(messages),
+      stream: true,
+    };
+
+    if (tools.length > 0) {
+      body.tools = tools.map(t => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.inputSchema,
+        },
+      }));
+    }
+
+    const stream = await this.postStream('/chat/completions', body);
+
+    for await (const chunk of stream) {
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+
+      if (choice.delta?.content) {
+        yield { type: 'content', text: choice.delta.content };
+      }
+
+      if (choice.delta?.tool_calls) {
+        for (const toolCall of choice.delta.tool_calls) {
+          if (toolCall.index === 0) {
+            if (toolCall.id) {
+              yield { type: 'tool_call', toolCall: {
+                id: toolCall.id,
+                name: toolCall.function?.name ?? '',
+                arguments: JSON.parse(toolCall.function?.arguments ?? '{}'),
+              }};
+            } else if (toolCall.function?.arguments) {
+              yield { type: 'tool_call_delta', toolCallId: '', partial: {
+                arguments: JSON.parse(toolCall.function.arguments),
+              }};
+            }
+          }
+        }
+      }
+
+      if (choice.finish_reason) {
+        if (chunk.usage) {
+          yield {
+            type: 'usage',
+            usage: {
+              inputTokens: chunk.usage.prompt_tokens ?? 0,
+              outputTokens: chunk.usage.completion_tokens ?? 0,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  private formatMessages(messages: readonly Message[]): Array<{ role: string; content: string; tool_calls?: any[]; tool_call_id?: string }> {
+    return messages.map(m => {
+      if (m.role === 'tool') {
+        return {
+          role: 'tool',
+          content: m.content,
+          tool_call_id: m.toolCallId,
+        };
+      }
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        return {
+          role: 'assistant',
+          content: m.content,
+          tool_calls: m.toolCalls.map(tc => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: JSON.stringify(tc.arguments),
+            },
+          })),
+        };
+      }
+      return {
+        role: m.role,
+        content: m.content,
+      };
+    });
+  }
+
+  private async post(endpoint: string, body: Record<string, unknown>): Promise<any> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+
+    try {
+      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          ...this.extraHeaders,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      clearTimeout(timeoutId);
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('Request timeout');
+      }
+      throw error;
+    }
+  }
+
+  private async postStream(endpoint: string, body: Record<string, unknown>): Promise<AsyncIterable<any>> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+
+    try {
+      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          ...this.extraHeaders,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
+      }
+
+      return this.parseSSEStream(response.body!);
+    } catch (error) {
+      clearTimeout(timeoutId);
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('Request timeout');
+      }
+      throw error;
+    }
+  }
+
+  private async *parseSSEStream(body: ReadableStream): AsyncIterable<any> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const data = line.slice(6);
+            if (data === '[DONE]') continue;
+            try {
+              yield JSON.parse(data);
+            } catch {
+              // Ignore parse errors
+            }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private parseResponse(response: any, model: string): ModelResponse {
+    const choice = response.choices?.[0];
+    if (!choice) {
+      return { content: '', toolCalls: [], stopReason: 'error', model: model as any };
+    }
+
+    const message = choice.message;
+    const content = message.content ?? '';
+    const toolCalls: ToolCall[] = [];
+
+    if (message.tool_calls) {
+      for (const tc of message.tool_calls) {
+        try {
+          toolCalls.push({
+            id: tc.id,
+            name: tc.function.name,
+            arguments: JSON.parse(tc.function.arguments),
+          });
+        } catch {
+          toolCalls.push({
+            id: tc.id,
+            name: tc.function.name,
+            arguments: {},
+          });
+        }
+      }
+    }
+
+    const stopReason = choice.finish_reason === 'stop' ? 'end_turn'
+      : choice.finish_reason === 'length' ? 'max_tokens'
+      : choice.finish_reason === 'tool_calls' ? 'tool_use'
+      : 'error';
+
+    return {
+      content,
+      toolCalls,
+      usage: response.usage ? {
+        inputTokens: response.usage.prompt_tokens ?? 0,
+        outputTokens: response.usage.completion_tokens ?? 0,
+      } : undefined,
+      stopReason,
+      model: model as any,
+    };
+  }
+}

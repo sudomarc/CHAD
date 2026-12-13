@@ -152,56 +152,14 @@ export class ToolRegistry {
 
   private zodToJsonSchema(schema: z.ZodSchema): Record<string, unknown> {
     try {
-      // Use Zod's built-in JSON schema conversion (Zod v3)
-      // For Zod v4, we'd use z.toJSONSchema()
-      return (schema as any)._def?.typeName === 'ZodObject'
-        ? this.objectToJsonSchema(schema as z.ZodObject<any>)
-        : { type: 'object', properties: {} };
+      // For Zod v4, use toJSONSchema if available
+      if (typeof (schema as any).toJSONSchema === 'function') {
+        return (schema as any).toJSONSchema();
+      }
+      // Fallback for older versions or basic schemas
+      return { type: 'object', properties: {} };
     } catch {
       return { type: 'object', properties: {} };
-    }
-  }
-
-  private objectToJsonSchema(obj: z.ZodObject<any>): Record<string, unknown> {
-    const shape = obj.shape;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-
-    for (const [key, value] of Object.entries(shape)) {
-      const zodType = value as z.ZodTypeAny;
-      properties[key] = this.zodTypeToJsonSchema(zodType);
-      if (!zodType.isOptional()) {
-        required.push(key);
-      }
-    }
-
-    return {
-      type: 'object',
-      properties,
-      required,
-      additionalProperties: false,
-    };
-  }
-
-  private zodTypeToJsonSchema(type: z.ZodTypeAny): Record<string, unknown> {
-    const def = type._def;
-    switch (def.typeName) {
-      case 'ZodString':
-        return { type: 'string' };
-      case 'ZodNumber':
-        return { type: 'number' };
-      case 'ZodBoolean':
-        return { type: 'boolean' };
-      case 'ZodArray':
-        return { type: 'array', items: this.zodTypeToJsonSchema(def.type) };
-      case 'ZodObject':
-        return this.objectToJsonSchema(def.shape());
-      case 'ZodOptional':
-        return this.zodTypeToJsonSchema(def.innerType);
-      case 'ZodNullable':
-        return { ...this.zodTypeToJsonSchema(def.innerType), nullable: true };
-      default:
-        return { type: 'string' };
     }
   }
 }

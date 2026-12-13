@@ -11,7 +11,7 @@ import type {
   ModelName,
 } from '../domain/contracts.js';
 
-export type { ProviderName, ModelName } from '../domain/contracts.js';
+export type { ProviderName, ModelName, ToolCall } from '../domain/contracts.js';
 
 // ============================================================================
 // Provider Capabilities

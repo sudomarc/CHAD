@@ -57,7 +57,7 @@ chad --help
 chad run "Inspecte ce dépôt et résume sa structure"
 ```
 
-Without an explicit provider configuration, CHAD uses its deterministic fake provider. Configure a provider and its API key before expecting responses from a real model. See [Installation](docs/installation.md#configuration-dun-fournisseur).
+Without an explicit provider configuration, CHAD uses its deterministic fake provider. Configure a provider and its API key before expecting responses from a real model. In the terminal interface, `/provider` opens the list of the providers and asks for the API key of the one you pick; the key is stored outside the repository, in `~/.config/chad/credentials.json` (mode `0600`). See [Installation](docs/installation.md#configuration-dun-fournisseur).
 
 ## Development
 

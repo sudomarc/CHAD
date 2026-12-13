@@ -266,6 +266,25 @@ export function setTomlTableKeys(
   return joinLines(lines, content);
 }
 
+/**
+ * Remove a key of a table, preserving the rest of the document.
+ *
+ * The assignment and its comment are removed together. A key that is not
+ * there leaves the document unchanged.
+ */
+export function removeTomlTableKey(content: string, tableName: string, key: string): string {
+  const document = scanTomlDocument(content);
+  const target = document.keys.find((item) => item.table === tableName && item.key === key);
+
+  if (!target) {
+    return content;
+  }
+
+  const lines = [...document.lines];
+  lines.splice(target.line, 1);
+  return joinLines(lines, content);
+}
+
 /** Join the lines, keeping the trailing newline of the original document. */
 function joinLines(lines: readonly string[], original: string): string {
   const content = lines.join('\n');

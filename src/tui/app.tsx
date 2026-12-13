@@ -8,6 +8,15 @@
 
 import { Box, Text, useApp, useInput } from 'ink';
 import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  credentialsPath,
+  hasApiKey,
+  providerCredentialStatus,
+  providerNeedsApiKey,
+  resolveApiKey,
+  writeCredential,
+} from '../config/credentials.js';
+import { removeConfigValue, saveProviderModel, writeConfigValue } from '../config/writer.js';
 import { Task } from '../domain/contracts.js';
 import type { Message } from '../domain/contracts.js';
 import { fetchProviderCatalog } from '../gateway/catalog.js';
@@ -21,9 +30,11 @@ import { ConfiguredPermissionPolicy, createDefaultRules } from '../runtime/permi
 import { DEFAULT_SANDBOX_POLICY } from '../runtime/permissions/sandbox.js';
 import { createDefaultToolRegistry } from '../runtime/tools/index.js';
 import { type SlashAction, formatCommandHelp, resolveSlashCommand } from './commands.js';
+import { ApiKeyPrompt } from './components/ApiKeyPrompt.js';
 import { Input } from './components/Input.js';
 import { ModelSelector } from './components/ModelSelector.js';
 import { PermissionPrompt } from './components/PermissionPrompt.js';
+import { type ProviderEntry, ProviderSelector } from './components/ProviderSelector.js';
 import { StatusBar } from './components/StatusBar.js';
 import { Transcript } from './components/Transcript.js';
 import { PermissionBroker } from './permission-broker.js';
@@ -35,6 +46,8 @@ export interface TuiAppProps {
   readonly model?: string;
   /** Run the shell without a model runtime (echoes the input back). */
   readonly standalone?: boolean;
+  /** Configuration file the provider and the model are written to. */
+  readonly configPath?: string;
   readonly createProvider?: (name: string) => Provider;
   readonly fetchCatalog?: (provider: string) => Promise<ProviderCatalog>;
 }
@@ -46,6 +59,7 @@ export function TuiApp({
   providerName,
   model,
   standalone = false,
+  configPath,
   createProvider,
   fetchCatalog,
 }: TuiAppProps) {
@@ -63,6 +77,8 @@ export function TuiApp({
   const [busy, setBusy] = useState(false);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | undefined>();
   const [catalogModels, setCatalogModels] = useState<readonly CatalogModel[] | undefined>();
+  const [providerEntries, setProviderEntries] = useState<readonly ProviderEntry[] | undefined>();
+  const [apiKeyProvider, setApiKeyProvider] = useState<string | undefined>();
 
   const registry = useMemo(
     () => createDefaultToolRegistry(workspaceRoot, DEFAULT_SANDBOX_POLICY),
@@ -82,14 +98,16 @@ export function TuiApp({
   }, []);
 
   const resolveProvider = useCallback(
-    (name: string): Provider => {
+    async (name: string): Promise<Provider> => {
       if (createProvider) {
         return createProvider(name);
       }
       if (name === 'fake') {
         return new FakeProvider();
       }
-      const apiKey = process.env[`${name.toUpperCase()}_API_KEY`];
+      // The environment variable of the provider has the priority over the
+      // key saved by the user.
+      const apiKey = await resolveApiKey(name);
       return getProviderRegistry().createFromConfig({ provider: name, apiKey });
     },
     [createProvider]
@@ -140,7 +158,7 @@ export function TuiApp({
 
       let runtimeProvider: Provider;
       try {
-        runtimeProvider = resolveProvider(provider);
+        runtimeProvider = await resolveProvider(provider);
       } catch (error) {
         // The requested provider cannot be used: report it instead of
         // answering with the fake model, which would report work that was
@@ -207,6 +225,131 @@ export function TuiApp({
   );
 
   // ==========================================================================
+  // Provider and credential
+  // ==========================================================================
+
+  /**
+   * Open the list of the providers.
+   *
+   * The list shows whether a credential is already available, so the user
+   * knows which provider needs a key before selecting it.
+   */
+  const openProviderSelector = useCallback(async () => {
+    const status = await providerCredentialStatus(providers);
+    setProviderEntries(
+      providers.map((name) => ({
+        name,
+        hasKey: status[name.toLowerCase()] ?? false,
+        current: name === provider,
+      }))
+    );
+  }, [provider, providers]);
+
+  /**
+   * Remember the provider and the model in the configuration file.
+   *
+   * A configuration file that cannot be written is reported: the selection
+   * still applies to the running session.
+   */
+  const rememberSelection = useCallback(
+    async (providerName: string, modelName?: string) => {
+      if (!configPath) {
+        return;
+      }
+
+      try {
+        if (modelName) {
+          await saveProviderModel({ configPath, provider: providerName, model: modelName });
+        } else {
+          await writeConfigValue(configPath, 'provider', providerName);
+          // The model of the previous provider does not belong to the new
+          // one: it is removed instead of being sent to the API.
+          await removeConfigValue(configPath, 'model');
+        }
+      } catch (error) {
+        stateRef.current.addError(
+          `Could not save the selection in ${configPath}: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    },
+    [configPath]
+  );
+
+  /** Show the catalogue of a provider, when it publishes one. */
+  const openModelCatalog = useCallback(
+    async (providerName: string) => {
+      const store = stateRef.current;
+      const catalog = await loadCatalog(providerName);
+
+      if (catalog && catalog.models.length > 0) {
+        setCatalogModels(catalog.models);
+        return;
+      }
+
+      store.addSystemMessage(
+        `No catalogue available for '${providerName}'. Use /model <id> to set a model manually.`
+      );
+      refresh();
+    },
+    [loadCatalog, refresh]
+  );
+
+  /**
+   * Select a provider.
+   *
+   * A provider that needs a credential and has none asks for the key before
+   * the catalogue is loaded.
+   */
+  const selectProvider = useCallback(
+    async (providerName: string) => {
+      const store = stateRef.current;
+
+      setProvider(providerName);
+      store.setProvider(providerName);
+      setCurrentModel(undefined);
+      store.setModel(undefined);
+      store.addSystemMessage(`Provider set to '${providerName}'.`);
+      refresh();
+
+      await rememberSelection(providerName);
+
+      if (providerNeedsApiKey(providerName) && !(await hasApiKey(providerName))) {
+        setApiKeyProvider(providerName);
+        refresh();
+        return;
+      }
+
+      await openModelCatalog(providerName);
+    },
+    [openModelCatalog, refresh, rememberSelection]
+  );
+
+  /** Save the key of a provider and continue with its catalogue. */
+  const saveApiKey = useCallback(
+    async (providerName: string, apiKey: string) => {
+      const store = stateRef.current;
+      setApiKeyProvider(undefined);
+
+      try {
+        const path = await writeCredential(providerName, apiKey);
+        store.addSystemMessage(`API key saved for '${providerName}' in ${path}.`);
+      } catch (error) {
+        store.addError(
+          `Could not save the API key: ${error instanceof Error ? error.message : String(error)}`
+        );
+        refresh();
+        return;
+      }
+
+      refresh();
+      await openModelCatalog(providerName);
+    },
+    [openModelCatalog, refresh]
+  );
+
+  // ==========================================================================
   // Slash commands
   // ==========================================================================
 
@@ -238,25 +381,12 @@ export function TuiApp({
           return;
 
         case 'provider-list':
-          store.addSystemMessage(`providers: ${providers.join(', ')} (current: ${provider})`);
+          await openProviderSelector();
           break;
 
-        case 'provider-select': {
-          setProvider(action.provider);
-          store.setProvider(action.provider);
-          setCurrentModel(undefined);
-          store.setModel(undefined);
-          store.addSystemMessage(`Provider set to '${action.provider}'.`);
-          const catalog = await loadCatalog(action.provider);
-          if (catalog && catalog.models.length > 0) {
-            setCatalogModels(catalog.models);
-          } else {
-            store.addSystemMessage(
-              `No catalogue available for '${action.provider}'. Use /model <id> to set a model manually.`
-            );
-          }
+        case 'provider-select':
+          await selectProvider(action.provider);
           break;
-        }
 
         case 'model-show':
           store.addSystemMessage(`model: ${effectiveModel ?? '(not set)'}`);
@@ -280,6 +410,7 @@ export function TuiApp({
           setCurrentModel(action.model);
           store.setModel(action.model);
           store.addSystemMessage(`Model set to '${action.model}'.`);
+          await rememberSelection(provider, action.model);
           break;
 
         case 'error':
@@ -289,7 +420,17 @@ export function TuiApp({
 
       refresh();
     },
-    [effectiveModel, exit, loadCatalog, provider, providers, refresh, snapshot.budget]
+    [
+      effectiveModel,
+      exit,
+      loadCatalog,
+      openProviderSelector,
+      provider,
+      refresh,
+      rememberSelection,
+      selectProvider,
+      snapshot.budget,
+    ]
   );
 
   const handleSubmit = useCallback(
@@ -316,7 +457,11 @@ export function TuiApp({
   // Global keys
   // ==========================================================================
 
-  const modalOpen = pendingPermission !== undefined || catalogModels !== undefined;
+  const modalOpen =
+    pendingPermission !== undefined ||
+    catalogModels !== undefined ||
+    providerEntries !== undefined ||
+    apiKeyProvider !== undefined;
 
   useInput(
     (_input, key) => {
@@ -350,16 +495,49 @@ export function TuiApp({
         />
       ) : null}
 
+      {providerEntries ? (
+        <ProviderSelector
+          providers={providerEntries}
+          isFocused={!pendingPermission && !apiKeyProvider}
+          onSelect={(selected) => {
+            setProviderEntries(undefined);
+            void selectProvider(selected);
+          }}
+          onCancel={() => {
+            setProviderEntries(undefined);
+          }}
+        />
+      ) : null}
+
+      {apiKeyProvider ? (
+        <ApiKeyPrompt
+          provider={apiKeyProvider}
+          storagePath={credentialsPath()}
+          isFocused={!pendingPermission}
+          onSubmit={(apiKey) => {
+            void saveApiKey(apiKeyProvider, apiKey);
+          }}
+          onCancel={() => {
+            setApiKeyProvider(undefined);
+            stateRef.current.addSystemMessage(
+              `No API key given for '${apiKeyProvider}'. The provider cannot be used until one is set.`
+            );
+            refresh();
+          }}
+        />
+      ) : null}
+
       {catalogModels ? (
         <ModelSelector
           models={catalogModels}
-          isFocused={!pendingPermission}
+          isFocused={!pendingPermission && !apiKeyProvider}
           onSelect={(selected) => {
             setCurrentModel(selected.id);
             stateRef.current.setModel(selected.id);
             stateRef.current.addSystemMessage(`Model set to '${selected.id}'.`);
             setCatalogModels(undefined);
             refresh();
+            void rememberSelection(provider, selected.id);
           }}
           onCancel={() => {
             setCatalogModels(undefined);
@@ -384,6 +562,7 @@ export function TuiApp({
         onSubmit={handleSubmit}
         disabled={busy || modalOpen}
         history={history}
+        disabledMessage={modalOpen ? 'A dialog is open — answer it to continue.' : undefined}
         placeholder={
           effectiveModel
             ? 'Type a task and press Enter…'

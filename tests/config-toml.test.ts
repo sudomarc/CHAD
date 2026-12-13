@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseToml } from '@iarna/toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { scanTomlTables, setTomlTableKeys } from '../src/config/toml.js';
-import { saveProviderModel, writeConfigValue } from '../src/config/writer.js';
+import { removeTomlTableKey, scanTomlTables, setTomlTableKeys } from '../src/config/toml.js';
+import { removeConfigValue, saveProviderModel, writeConfigValue } from '../src/config/writer.js';
 
 let workspace: string;
 
@@ -124,6 +124,38 @@ describe('setTomlTableKeys', () => {
   });
 });
 
+describe('removeTomlTableKey', () => {
+  it('removes the assignment of a key', () => {
+    const content = ['[chad]', 'provider = "fake"', 'model = "fake-model"', ''].join('\n');
+
+    const result = removeTomlTableKey(content, 'chad', 'model');
+
+    expect(result).not.toContain('model');
+    expect(result).toContain('provider = "fake"');
+  });
+
+  it('keeps the other tables', () => {
+    const content = ['[chad]', 'model = "fake-model"', '', '[other]', 'x = 1', ''].join('\n');
+
+    const result = removeTomlTableKey(content, 'chad', 'model');
+
+    expect(result).toContain('[other]');
+    expect(result).toContain('x = 1');
+  });
+
+  it('leaves the document unchanged when the key is not there', () => {
+    const content = ['[chad]', 'provider = "fake"', ''].join('\n');
+
+    expect(removeTomlTableKey(content, 'chad', 'model')).toBe(content);
+  });
+
+  it('does not remove a key of another table', () => {
+    const content = ['[other]', 'model = "other-model"', ''].join('\n');
+
+    expect(removeTomlTableKey(content, 'chad', 'model')).toBe(content);
+  });
+});
+
 describe('configuration writer with nested tables', () => {
   it('keeps a nested [chad] table and the file valid', async () => {
     const configPath = join(workspace, 'chad.toml');
@@ -176,5 +208,33 @@ describe('configuration writer with nested tables', () => {
 
     const content = await readFile(configPath, 'utf-8');
     expect(content).not.toContain('maxIterations');
+  });
+});
+
+describe('removeConfigValue', () => {
+  it('removes the key of the [chad] table', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'provider = "fake"', 'model = "fake-model"', '', '[other]', 'x = 1', ''].join(
+        '\n'
+      ),
+      'utf-8'
+    );
+
+    await removeConfigValue(configPath, 'model');
+
+    const content = await readFile(configPath, 'utf-8');
+    expect(content).not.toContain('model');
+    expect(content).toContain('provider = "fake"');
+    expect(content).toContain('[other]');
+  });
+
+  it('leaves a file that does not exist alone', async () => {
+    const configPath = join(workspace, 'missing.toml');
+
+    await removeConfigValue(configPath, 'model');
+
+    await expect(readFile(configPath, 'utf-8')).rejects.toThrow();
   });
 });

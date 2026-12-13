@@ -109,16 +109,36 @@ chad tui
 
 Dans la TUI, utilise :
 
-- `/provider` : charge les modèles du fournisseur configuré (NVIDIA NIM par défaut si aucun fournisseur n'est défini).
-- `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : parcourt un catalogue précis.
-- `/provider providers` : affiche les catalogues disponibles.
-- `/provider use 1` : enregistre le modèle numéro 1 dans `chad.toml`.
+- `/provider` : ouvre la liste interactive des fournisseurs disponibles. La liste indique le fournisseur courant et si une clé est déjà enregistrée pour chacun.
+- `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : sélectionne directement un fournisseur.
+- `/models` : parcourt le catalogue du fournisseur courant et affiche le prix (`FREE`, `PAID`, `UNKNOWN`) et la prise en charge des appels d'outils.
+- `/model <id>` : fixe le modèle manuellement.
+- `/status`, `/clear`, `/help`, `/exit` : état du runtime, effacement de la conversation, aide et quitter.
 
 Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un tarif de référence à zéro, pas une garantie d'accès illimité ou de disponibilité sur ton compte. Les modèles sans prix publié apparaissent comme « tarif inconnu ». L'accès gratuit NVIDIA reste un accès d'essai/prototypage avec limites et conditions de production.
 
-La sélection modifie `chad.toml` pour les prochains `chad run`. La TUI actuelle reste un shell autonome et n'exécute pas encore l'agent directement.
+Le fournisseur et le modèle sélectionnés sont écrits dans `chad.toml` pour les prochains `chad run`. La TUI exécute l'agent : les tours sont envoyés au fournisseur choisi et les appels d'outils demandent une permission.
 
-Sans fournisseur configuré, CHAD utilise son fournisseur fictif de test. Pour appeler un vrai modèle, configure un fournisseur dans `chad.toml` et définis la variable d'environnement API correspondante. Ne stocke jamais de clé API dans le dépôt.
+Sans fournisseur configuré, CHAD utilise son fournisseur fictif de test. Pour appeler un vrai modèle, choisis le fournisseur dans la TUI ou configure un fournisseur dans `chad.toml`, puis fournis la clé API. Ne stocke jamais de clé API dans le dépôt.
+
+## Ta clé API dans l'interface
+
+Quand tu sélectionnes un fournisseur qui n'a pas encore de clé, la TUI te demande la clé :
+
+1. `/provider` ouvre la liste interactive des fournisseurs.
+2. Tu choisis le fournisseur (par exemple `openai`).
+3. Si aucune clé n'est disponible, la TUI affiche une invite masquée : la clé n'est jamais affichée à l'écran.
+4. `Entrée` enregistre la clé, `Échap` annule.
+
+La clé est écrite dans le fichier de configuration de l'utilisateur, **en dehors de tout dépôt** :
+
+```
+~/.config/chad/credentials.json
+```
+
+Le fichier est créé avec le mode `0600` (son répertoire avec `0700`) : seul ton compte peut le lire. La variable d'environnement du fournisseur (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `NVIDIA_API_KEY`, `LAPISLLM_API_KEY`) garde la priorité sur la clé enregistrée, ce qui permet de la remplacer pour une seule exécution. La clé n'est jamais écrite dans `chad.toml`, ni dans l'historique d'une session, ni dans un journal.
+
+La clé enregistrée est utilisée par la TUI et par `chad run`.
 
 ## Configuration d'un fournisseur
 
@@ -151,7 +171,7 @@ La clé reste dans l'environnement de ce terminal. Ne la committe pas et ne la p
 
 Pour OpenAI, Anthropic, Gemini ou LapisLLM, utilise respectivement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` ou `LAPISLLM_API_KEY`. Le nom du modèle dépend du fournisseur et de ton compte.
 
-La configuration des fournisseurs s'applique à `chad run`. La commande `chad tui` reste pour l'instant une interface autonome, sans runtime agent connecté.
+La variable d'environnement et la clé enregistrée dans `~/.config/chad/credentials.json` sont toutes les deux lues par `chad run` et par `chad tui`. La variable d'environnement garde la priorité.
 
 ## Dépannage
 

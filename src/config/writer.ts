@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
-import { setTomlTableKeys } from './toml.js';
+import { removeTomlTableKey, setTomlTableKeys } from './toml.js';
 
 const _CONFIG_FILENAME = 'chad.toml';
 
@@ -170,6 +170,44 @@ export async function writeConfigValue(
   // Only the requested key is written: the other settings keep their place
   // in the file, and a nested table keeps its own header.
   const newContent = setTomlTableKeys(existingContent, 'chad', { [key]: value }, renderTomlValue);
+
+  const tempPath = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(tempPath, newContent, { mode: existingMode, encoding: 'utf-8' });
+  await rename(tempPath, target);
+
+  return target;
+}
+
+/**
+ * Remove a key of the `[chad]` section.
+ *
+ * The other settings and the other tables of the file are preserved. A key
+ * that is not there leaves the file untouched.
+ */
+export async function removeConfigValue(configPath: string, key: string): Promise<string> {
+  const target = resolve(configPath);
+
+  let existingContent = '';
+  let existingMode = 0o600;
+
+  try {
+    const stats = await stat(target);
+    existingMode = stats.mode & 0o777;
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    // Nothing to remove: the file does not exist yet.
+    return target;
+  }
+
+  existingContent = await readFile(target, 'utf-8');
+  const newContent = removeTomlTableKey(existingContent, 'chad', key);
+
+  if (newContent === existingContent) {
+    return target;
+  }
 
   const tempPath = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
   await mkdir(dirname(target), { recursive: true });

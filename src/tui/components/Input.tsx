@@ -16,9 +16,17 @@ interface InputProps {
   readonly disabled?: boolean;
   readonly placeholder?: string;
   readonly history?: readonly string[];
+  /** Message shown when the input is disabled; the default reports a turn. */
+  readonly disabledMessage?: string;
 }
 
-export function Input({ onSubmit, disabled = false, placeholder, history = [] }: InputProps) {
+export function Input({
+  onSubmit,
+  disabled = false,
+  placeholder,
+  history = [],
+  disabledMessage,
+}: InputProps) {
   const [value, setValue] = useState('');
   const [cursor, setCursor] = useState(0);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -172,7 +180,9 @@ export function Input({ onSubmit, disabled = false, placeholder, history = [] }:
           </Text>
         )}
       </Box>
-      {disabled ? <Text dimColor>Working… (Esc cancels the current turn)</Text> : null}
+      {disabled ? (
+        <Text dimColor>{disabledMessage ?? 'Working… (Esc cancels the current turn)'}</Text>
+      ) : null}
     </Box>
   );
 }

@@ -63,7 +63,6 @@ describe('resolveSlashCommand', () => {
   it('lists providers without an argument', () => {
     expect(resolveSlashCommand('/provider', context)).toEqual({ kind: 'provider-list' });
   });
-
   it('selects a known provider', () => {
     expect(resolveSlashCommand('/provider anthropic', context)).toEqual({
       kind: 'provider-select',
@@ -113,5 +112,9 @@ describe('formatCommandHelp', () => {
       expect(help).toContain(command.usage);
       expect(help).toContain(command.description);
     }
+  });
+
+  it('mentions that a provider can be given a key', () => {
+    expect(formatCommandHelp()).toMatch(/API key/);
   });
 });

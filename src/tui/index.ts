@@ -11,6 +11,8 @@ export interface RenderTuiOptions {
   readonly providerName: string;
   readonly model?: string;
   readonly standalone?: boolean;
+  /** Configuration file the provider and the model are written to. */
+  readonly configPath?: string;
 }
 
 export async function renderTui(options: RenderTuiOptions): Promise<void> {
@@ -20,6 +22,7 @@ export async function renderTui(options: RenderTuiOptions): Promise<void> {
       providerName: options.providerName,
       model: options.model,
       standalone: options.standalone,
+      configPath: options.configPath,
     }),
     { exitOnCtrlC: true }
   );

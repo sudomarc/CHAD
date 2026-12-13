@@ -3,9 +3,15 @@
  */
 
 import { Command } from 'commander';
+import { resolveApiKey } from '../config/credentials.js';
 import { loadConfig, resolveConfigPath } from '../config/index.js';
 import { ConfigSchema } from '../config/schema.js';
-import { readConfigFile, saveProviderModel, writeConfigValue } from '../config/writer.js';
+import {
+  readConfigFile,
+  removeConfigValue,
+  saveProviderModel,
+  writeConfigValue,
+} from '../config/writer.js';
 import { Task } from '../domain/contracts.js';
 import type { SessionId } from '../domain/contracts.js';
 import { SUPPORTED_CATALOG_PROVIDERS, fetchProviderCatalog } from '../gateway/catalog.js';
@@ -44,15 +50,18 @@ interface TuiOptions extends GlobalOptions {
 }
 
 /**
- * Build a provider from its name. API keys are read from the environment and
- * never from the configuration file or the command line.
+ * Build a provider from its name.
+ *
+ * The API key is read from the environment first, then from the credential
+ * file of the user. It is never read from the configuration file or from the
+ * command line, and it is never printed.
  */
-function createProvider(providerName: string): Provider {
+async function createProvider(providerName: string): Promise<Provider> {
   if (providerName === 'fake') {
     return new FakeProvider();
   }
 
-  const apiKey = process.env[`${providerName.toUpperCase()}_API_KEY`];
+  const apiKey = await resolveApiKey(providerName);
   return getProviderRegistry().createFromConfig({ provider: providerName, apiKey });
 }
 
@@ -247,7 +256,7 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
 
   let provider: Provider;
   try {
-    provider = createProvider(providerName);
+    provider = await createProvider(providerName);
   } catch (error) {
     // A provider that cannot be initialised is a setup error, not a reason to
     // answer the task with a fake model: the run would report work that was
@@ -373,11 +382,21 @@ async function runTui(options: TuiOptions): Promise<void> {
 
   const { renderTui } = await import('../tui/index.js');
 
+  // The provider and the model chosen in the interface are written to the
+  // configuration file of the project, so the next run starts with them.
+  const configPath =
+    config.explicitConfigPath ??
+    (await resolveConfigPath({
+      workspaceRoot: config.workspaceRoot,
+      configPath: options.config,
+    }));
+
   await renderTui({
     workspaceRoot: config.workspaceRoot,
     providerName: options.provider ?? config.provider ?? 'fake',
     model: options.model ?? config.model,
     standalone: options.standalone === true,
+    configPath,
   });
 }
 
@@ -546,6 +565,8 @@ async function providerSelect(provider: string, options: GlobalOptions): Promise
     configPath: options.config,
   });
   await writeConfigValue(configPath, 'provider', name);
+  // The model of the previous provider does not belong to the new one.
+  await removeConfigValue(configPath, 'model');
   console.log(`\nSelected provider '${name}'. Save a model with: chad provider use <model-id>`);
 }
 

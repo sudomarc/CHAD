@@ -2,8 +2,11 @@
  * TUI application integration: submitting turns and running slash commands.
  */
 
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { render } from 'ink-testing-library';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Message } from '../src/domain/contracts.js';
 import type { ModelResponse, Provider, StreamChunk } from '../src/gateway/contracts.js';
 import { FakeProvider } from '../src/gateway/registry.js';
@@ -262,5 +265,116 @@ describe('TuiApp', () => {
     expect(frame).toContain('ANTHROPIC_API_KEY');
     // The fake model must not answer on behalf of the failed provider.
     expect(frame).not.toContain('\n ok\n');
+  });
+});
+
+describe('TuiApp provider selection', () => {
+  let configHome: string;
+  let previousXdg: string | undefined;
+  let previousAnthropicKey: string | undefined;
+
+  beforeEach(async () => {
+    configHome = await mkdtemp(join(tmpdir(), 'chad-tui-config-'));
+    previousXdg = process.env.XDG_CONFIG_HOME;
+    previousAnthropicKey = process.env.ANTHROPIC_API_KEY;
+    process.env.XDG_CONFIG_HOME = configHome;
+    // The key of the environment would hide the prompt of the interface.
+    Reflect.deleteProperty(process.env, 'ANTHROPIC_API_KEY');
+  });
+
+  afterEach(async () => {
+    if (previousXdg === undefined) {
+      Reflect.deleteProperty(process.env, 'XDG_CONFIG_HOME');
+    } else {
+      process.env.XDG_CONFIG_HOME = previousXdg;
+    }
+    if (previousAnthropicKey === undefined) {
+      Reflect.deleteProperty(process.env, 'ANTHROPIC_API_KEY');
+    } else {
+      process.env.ANTHROPIC_API_KEY = previousAnthropicKey;
+    }
+    await rm(configHome, { recursive: true, force: true });
+  });
+
+  it('shows the interactive list of the providers', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('/provider');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Select a provider'));
+    expect(frame).toContain('openai');
+    expect(frame).toContain('anthropic');
+    // The list says which providers have a credential.
+    expect(frame).toContain('no key');
+  });
+
+  it('asks for the API key of a provider that has none and saves it', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('/provider anthropic');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const prompt = await waitForFrame(lastFrame, (value) =>
+      value.includes('API key for anthropic')
+    );
+    expect(prompt).toContain('credentials.json');
+    // The key is never shown while it is typed.
+    expect(prompt).not.toContain('sk-test');
+
+    stdin.write('sk-test-key');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('API key saved'));
+    expect(frame).toContain("API key saved for 'anthropic'");
+
+    // The key is stored outside the repository, in the file of the user.
+    const content = await readFile(join(configHome, 'chad', 'credentials.json'), 'utf-8');
+    expect(content).toContain('sk-test-key');
+  });
+
+  it('does not ask again for a provider whose key is already saved', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('/provider anthropic');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('API key for anthropic'));
+    stdin.write('sk-test-key');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+    await waitForFrame(lastFrame, (value) => value.includes('API key saved'));
+
+    stdin.write('/provider anthropic');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Provider set to'));
+    expect(frame).not.toContain('API key for anthropic');
   });
 });

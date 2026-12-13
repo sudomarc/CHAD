@@ -13,7 +13,11 @@ export interface SlashCommandDefinition {
 
 export const SLASH_COMMANDS: readonly SlashCommandDefinition[] = [
   { name: 'help', description: 'Show the available commands', usage: '/help' },
-  { name: 'provider', description: 'Show or switch the model provider', usage: '/provider [name]' },
+  {
+    name: 'provider',
+    description: 'Pick a provider and set its API key',
+    usage: '/provider [name]',
+  },
   { name: 'model', description: 'Show or switch the model', usage: '/model [id]' },
   {
     name: 'models',

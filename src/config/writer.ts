@@ -1,0 +1,168 @@
+/**
+ * Atomic configuration writer with preservation of existing settings.
+ */
+
+import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { parse as parseToml, stringify } from '@iarna/toml';
+import type { Config } from '../domain/contracts.js';
+import { ConfigSchema } from './schema.js';
+
+const CONFIG_FILENAME = 'chad.toml';
+
+// ============================================================================
+// Atomic Write
+// ============================================================================
+
+export interface SaveProviderModelOptions {
+  readonly configPath: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly workspaceRoot?: string;
+}
+
+export async function saveProviderModel(options: SaveProviderModelOptions): Promise<string> {
+  const configPath = resolve(options.configPath);
+  const provider = options.provider.trim();
+  const model = options.model.trim();
+
+  // Validate inputs
+  if (!provider || !model) {
+    throw new Error('Provider and model must be non-empty strings');
+  }
+  if (provider.includes('\n') || provider.includes('\r') || model.includes('\n') || model.includes('\r')) {
+    throw new Error('Provider and model must be single-line strings');
+  }
+
+  // Read existing config
+  let existingContent = '';
+  let existingMode = 0o600;
+  let existingData: Record<string, unknown> = {};
+
+  try {
+    const stats = await stat(configPath);
+    existingMode = stats.mode & 0o777;
+    existingContent = await readFile(configPath, 'utf-8');
+    existingData = parseToml(existingContent) as Record<string, unknown>;
+  } catch {
+    // File doesn't exist, will create
+  }
+
+  // Validate existing [chad] section
+  if (existingData.chad && typeof existingData.chad !== 'object') {
+    throw new Error('Invalid config: [chad] must be a TOML table');
+  }
+
+  // Check if [chad] section exists in original content
+  const hasChadSection = /^\s*\[chad\]\s*(?:#.*)?$/m.test(existingContent);
+
+  // Prepare new [chad] section
+  const chadSection = {
+    ...(existingData.chad as Record<string, unknown> || {}),
+    provider,
+    model,
+  };
+
+  // Validate the new config
+  ConfigSchema.parse(chadSection);
+
+  // Build new content
+  let newContent: string;
+  if (!hasChadSection) {
+    // No existing [chad] section, append it
+    newContent = existingContent;
+    if (newContent && !newContent.endsWith('\n')) {
+      newContent += '\n';
+    }
+    if (newContent && !newContent.endsWith('\n\n')) {
+      newContent += '\n';
+    }
+    newContent += '[chad]\n';
+    newContent += stringify(chadSection);
+    newContent += '\n';
+  } else {
+    // Replace existing [chad] section
+    const lines = existingContent.split('\n');
+    const tableStart = lines.findIndex(line => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
+    if (tableStart === -1) {
+      throw new Error('Could not find [chad] section in config');
+    }
+
+    // Find end of [chad] section
+    let tableEnd = lines.length;
+    for (let i = tableStart + 1; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (/^\s*\[{1,2}[^]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
+        tableEnd = i;
+        break;
+      }
+    }
+
+    // Preserve non-provider/model settings from existing section
+    const preserved: Record<string, unknown> = {};
+    const existingChad = (existingData.chad as Record<string, unknown>) || {};
+    for (const [key, value] of Object.entries(existingChad)) {
+      if (key !== 'provider' && key !== 'model') {
+        preserved[key] = value;
+      }
+    }
+
+    // provider and model are validated non-empty strings at function start
+    const newChad: Record<string, string | number | boolean> = { ...preserved } as Record<string, string | number | boolean>;
+    newChad.provider = provider;
+    newChad.model = model;
+    const newChadLines = stringify(newChad).split('\n').filter(l => l.trim() !== '');
+
+    const newLines = [
+      ...lines.slice(0, tableStart + 1),
+      ...newChadLines,
+      ...lines.slice(tableEnd),
+    ];
+    newContent = newLines.join('\n');
+    if (existingContent.endsWith('\n')) {
+      newContent += '\n';
+    }
+  }
+
+  // Atomic write
+  const tempPath = `${configPath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(tempPath, newContent, { mode: existingMode, encoding: 'utf-8' });
+  await rename(tempPath, configPath);
+
+  return configPath;
+}
+
+// ============================================================================
+// Read Config File (for inspection)
+// ============================================================================
+
+export async function readConfigFile(configPath: string): Promise<Config | null> {
+  try {
+    const content = await readFile(resolve(configPath), 'utf-8');
+    const data = parseToml(content) as Record<string, unknown>;
+    const chad = extractChadSection(data);
+    const tomlConfig = ConfigSchema.parse(chad);
+    return {
+      workspaceRoot: '',
+      provider: tomlConfig.provider,
+      model: tomlConfig.model,
+      maxIterations: tomlConfig.maxIterations ?? 10,
+      maxRequests: tomlConfig.maxRequests ?? 20,
+      maxToolCalls: tomlConfig.maxToolCalls ?? 40,
+      maxWallClockSeconds: tomlConfig.maxWallClockSeconds ?? 600,
+      maxOutputBytes: tomlConfig.maxOutputBytes ?? 1_000_000,
+      logLevel: tomlConfig.logLevel ?? 'INFO',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractChadSection(data: Record<string, unknown>): Record<string, unknown> {
+  const chad = data.chad;
+  if (chad && typeof chad === 'object' && !Array.isArray(chad)) {
+    return chad as Record<string, unknown>;
+  }
+  return {};
+}

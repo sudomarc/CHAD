@@ -1,0 +1,59 @@
+{
+  "name": "chad",
+  "version": "0.2.0-dev",
+  "description": "Local-first general-purpose coding agent: TypeScript runtime, terminal UI, provider-neutral model gateway.",
+  "module": "src/cli/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun --watch src/cli/index.ts",
+    "build": "bun build --compile --outfile chad src/cli/index.ts",
+    "build:all": "bun run build:linux && bun run build:macos && bun run build:windows",
+    "build:linux": "bun build --compile --target=linux-x64 --outfile dist/chad-linux-x64 src/cli/index.ts && bun build --compile --target=linux-arm64 --outfile dist/chad-linux-arm64 src/cli/index.ts",
+    "build:macos": "bun build --compile --target=darwin-x64 --outfile dist/chad-darwin-x64 src/cli/index.ts && bun build --compile --target=darwin-arm64 --outfile dist/chad-darwin-arm64 src/cli/index.ts",
+    "build:windows": "bun build --compile --target=windows-x64 --outfile dist/chad-windows-x64.exe src/cli/index.ts",
+    "typecheck": "bun check",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "test": "bun test",
+    "test:coverage": "bun test --coverage",
+    "check": "bun run typecheck && bun run lint && bun run test",
+    "prepare": "echo 'skipping prepare - run build manually'"
+  },
+  "dependencies": {
+    "commander": "^12.1.0",
+    "ink": "^4.4.1",
+    "react": "^18.3.1",
+    "zod": "^3.23.8",
+    "better-sqlite3": "^11.7.2",
+    "@iarna/toml": "^2.2.5",
+    "pino": "^9.3.2",
+    "pino-pretty": "^11.2.2",
+    "ink-text-input": "^6.0.0",
+    "ink-select-input": "^6.2.0",
+    "ink-spinner": "^4.0.2",
+    "chalk": "^5.3.0",
+    "cli-truncate": "^4.0.0",
+    "diff": "^5.2.0",
+    "glob": "^11.0.0",
+    "ignore": "^5.3.1",
+    "uuid": "^10.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/diff": "^5.2.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.3",
+    "@types/uuid": "^10.0.0",
+    "@biomejs/biome": "^1.8.3",
+    "typescript": "^5.5.4",
+    "vitest": "^2.0.5",
+    "@vitest/coverage-v8": "^2.0.5"
+  },
+  "peerDependencies": {
+    "typescript": "^5.5.4"
+  },
+  "trustedDependencies": ["better-sqlite3"]
+}

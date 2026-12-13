@@ -1,0 +1,322 @@
+/**
+ * Core domain contracts for CHAD TypeScript runtime.
+ * Pure TypeScript types with no external dependencies.
+ */
+
+// ============================================================================
+// Type Aliases (can be branded later)
+// ============================================================================
+
+export type TaskId = string;
+export type SessionId = string;
+export type ToolCallId = string;
+export type MessageId = string;
+export type ProviderName = string;
+export type ModelName = string;
+
+export function taskId(id: string): TaskId { return id; }
+export function sessionId(id: string): SessionId { return id; }
+export function toolCallId(id: string): ToolCallId { return id; }
+export function messageId(id: string): MessageId { return id; }
+export function providerName(name: string): ProviderName { return name; }
+export function modelName(name: string): ModelName { return name; }
+
+// ============================================================================
+// Result Type for Explicit Error Handling
+// ============================================================================
+
+export type Result<T, E> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: E };
+
+export function ok<T>(value: T): Result<T, never> { return { ok: true, value }; }
+export function err<E>(error: E): Result<never, E> { return { ok: false, error }; }
+
+export function isOk<T, E>(result: Result<T, E>): result is { ok: true; value: T } {
+  return result.ok;
+}
+
+export function isErr<T, E>(result: Result<T, E>): result is { ok: false; error: E } {
+  return !result.ok;
+}
+
+// ============================================================================
+// Core Message Types
+// ============================================================================
+
+export type Role = 'user' | 'assistant' | 'system' | 'tool';
+
+export interface Message {
+  readonly id: MessageId;
+  readonly role: Role;
+  readonly content: string;
+  readonly toolCalls?: readonly ToolCall[];
+  readonly toolCallId?: ToolCallId;
+}
+
+export interface ToolCall {
+  readonly id: ToolCallId;
+  readonly name: string;
+  readonly arguments: Readonly<Record<string, unknown>>;
+}
+
+export interface ToolResult {
+  readonly toolCallId: ToolCallId;
+  readonly name: string;
+  readonly output?: string;
+  readonly error?: string;
+}
+
+// ============================================================================
+// Task Status
+// ============================================================================
+
+export type TaskStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_for_permission'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled'];
+
+export function isTerminalStatus(status: TaskStatus): boolean {
+  return TERMINAL_STATUSES.includes(status);
+}
+
+// ============================================================================
+// Valid Transitions
+// ============================================================================
+
+const VALID_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
+  pending: ['running'],
+  running: ['waiting_for_permission', 'completed', 'failed', 'cancelled'],
+  waiting_for_permission: ['running', 'cancelled', 'failed'],
+  completed: [],
+  failed: [],
+  cancelled: [],
+};
+
+export function canTransition(from: TaskStatus, to: TaskStatus): boolean {
+  return VALID_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+// ============================================================================
+// Task Class (Mutable for Runtime)
+// ============================================================================
+
+export class Task {
+  readonly id: TaskId;
+  readonly description: string;
+  status: TaskStatus = 'pending';
+  messages: Message[] = [];
+  results: ToolResult[] = [];
+  error?: string;
+  readonly createdAt: Date;
+  updatedAt: Date;
+  provider?: ProviderName;
+  model?: ModelName;
+
+  constructor(id: TaskId, description: string, createdAt?: Date, updatedAt?: Date) {
+    this.id = id;
+    this.description = description;
+    this.createdAt = createdAt ?? new Date();
+    this.updatedAt = updatedAt ?? new Date();
+  }
+
+  isTerminal(): boolean {
+    return isTerminalStatus(this.status);
+  }
+
+  transition(newStatus: TaskStatus): void {
+    if (!canTransition(this.status, newStatus)) {
+      throw new Error(`Invalid transition ${this.status} -> ${newStatus}`);
+    }
+    this.status = newStatus;
+    this.updatedAt = new Date();
+  }
+}
+
+// ============================================================================
+// Loop Limits & Outcomes
+// ============================================================================
+
+export interface LoopLimits {
+  readonly maxIterations: number;
+  readonly maxRequests: number;
+  readonly maxToolCalls: number;
+  readonly maxWallClockSeconds: number;
+  readonly maxOutputBytes: number;
+}
+
+export const DEFAULT_LOOP_LIMITS: LoopLimits = {
+  maxIterations: 10,
+  maxRequests: 20,
+  maxToolCalls: 40,
+  maxWallClockSeconds: 600,
+  maxOutputBytes: 1_000_000,
+};
+
+export type LoopOutcome =
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'waiting_for_permission'
+  | 'stopped';
+
+export interface ActionPerformed {
+  readonly kind: 'model_request' | 'tool_call';
+  readonly target: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export interface TaskReport {
+  readonly taskId: TaskId;
+  readonly status: TaskStatus;
+  readonly outcome: LoopOutcome;
+  readonly iterations: number;
+  readonly requests: number;
+  readonly toolCalls: number;
+  readonly wallClockSeconds: number;
+  readonly actions: readonly ActionPerformed[];
+  readonly filesChanged: readonly string[];
+  readonly checksRun: readonly string[];
+  readonly unverified: readonly string[];
+  readonly results: readonly ToolResult[];
+  readonly error?: string;
+}
+
+// ============================================================================
+// Configuration
+// ============================================================================
+
+// TOML config (what's in chad.toml)
+export interface TomlConfig {
+  readonly provider?: ProviderName;
+  readonly model?: ModelName;
+  readonly maxIterations?: number;
+  readonly maxRequests?: number;
+  readonly maxToolCalls?: number;
+  readonly maxWallClockSeconds?: number;
+  readonly maxOutputBytes?: number;
+  readonly logLevel?: LogLevel;
+}
+
+// Runtime config (includes workspace root)
+export interface Config {
+  readonly workspaceRoot: string;
+  readonly provider?: ProviderName;
+  readonly model?: ModelName;
+  readonly maxIterations: number;
+  readonly maxRequests: number;
+  readonly maxToolCalls: number;
+  readonly maxWallClockSeconds: number;
+  readonly maxOutputBytes: number;
+  readonly logLevel: LogLevel;
+}
+
+export type ConfigOutput = TomlConfig;
+
+export type LogLevel = 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL';
+
+// ============================================================================
+// Errors
+// ============================================================================
+
+export class ChadError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public override readonly cause?: Error
+  ) {
+    super(message);
+    this.name = 'ChadError';
+  }
+}
+
+export class ConfigError extends ChadError {
+  constructor(message: string, cause?: Error) {
+    super(message, 'CONFIG_ERROR', cause);
+    this.name = 'ConfigError';
+  }
+
+  override readonly name = 'ConfigError';
+}
+
+export class ProviderError extends ChadError {
+  constructor(
+    message: string,
+    public readonly provider: ProviderName,
+    public readonly statusCode?: number,
+    cause?: Error
+  ) {
+    super(message, 'PROVIDER_ERROR', cause);
+    this.name = 'ProviderError';
+  }
+
+  override readonly name = 'ProviderError';
+}
+
+export class ToolError extends ChadError {
+  constructor(
+    message: string,
+    public readonly tool: string,
+    public readonly arguments_: Readonly<Record<string, unknown>>,
+    cause?: Error
+  ) {
+    super(message, 'TOOL_ERROR', cause);
+    this.name = 'ToolError';
+  }
+
+  override readonly name = 'ToolError';
+}
+
+export class PermissionDeniedError extends ChadError {
+  constructor(
+    message: string,
+    public readonly tool: string,
+    public readonly arguments_: Readonly<Record<string, unknown>>
+  ) {
+    super(message, 'PERMISSION_DENIED');
+    this.name = 'PermissionDeniedError';
+  }
+
+  override readonly name = 'PermissionDeniedError';
+}
+
+export class CancellationError extends ChadError {
+  constructor(message: string = 'Operation cancelled') {
+    super(message, 'CANCELLED');
+    this.name = 'CancellationError';
+  }
+
+  override readonly name = 'CancellationError';
+}
+
+export class ValidationError extends ChadError {
+  constructor(
+    message: string,
+    public readonly field: string,
+    public readonly value: unknown
+  ) {
+    super(message, 'VALIDATION_ERROR');
+    this.name = 'ValidationError';
+  }
+
+  override readonly name = 'ValidationError';
+}
+
+// ============================================================================
+// Utility Functions
+// ============================================================================
+
+export function newId(prefix: string = 'msg'): string {
+  return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
+}
+
+export function newTaskId(): TaskId { return taskId(newId('task')); }
+export function newSessionId(): SessionId { return sessionId(newId('sess')); }
+export function newToolCallId(): ToolCallId { return toolCallId(newId('tc')); }
+export function newMessageId(): MessageId { return messageId(newId('msg')); }

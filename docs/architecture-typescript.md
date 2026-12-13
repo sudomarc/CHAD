@@ -1,0 +1,517 @@
+# CHAD TypeScript Architecture
+
+> Target architecture for CHAD after migration to TypeScript/Node.js (ADR-0004).
+> This document describes the **intended** architecture. The Python implementation in `src/chad/` remains the current reality until migration completes.
+
+## Goals
+
+CHAD is a local-first coding agent with a TUI, a TypeScript orchestration layer, interchangeable model providers, repository tools, and explicit security policy. The architecture must work across repositories without assuming a particular language or framework.
+
+## High-Level Components
+
+```text
+┌─────────────────────────────────────────────────────────────────┐
+│                        CLI / Entry Points                       │
+│  chad run | chad tui | chad config | chad provider | chad session │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+                           ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                        Agent Runtime                            │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐             │
+│  │  AgentLoop  │  │ ToolRegistry│  │ Permission  │             │
+│  │ (observe/   │  │  + Tools    │  │  Policy     │             │
+│  │  decide/act)│  │             │  │ (allow/ask/ │             │
+│  └──────┬──────┘  └──────┬──────┘  │  deny)      │             │
+│         │                │         └──────┬──────┘             │
+│         ▼                ▼                ▼                    │
+│  ┌─────────────────────────────────────────────────────────┐   │
+│  │                  Event Bus (RuntimeEvent)               │   │
+│  └─────────────────────────────────────────────────────────┘   │
+└──────────────────────────┬──────────────────────────────────────┘
+                           │
+         ┌─────────────────┼─────────────────┐
+         ▼                 ▼                 ▼
+┌─────────────────┐ ┌───────────────┐ ┌─────────────────┐
+│  Model Gateway  │ │  Persistence  │ │   Context       │
+│  (Providers)    │ │  (Sessions)   │ │   Engine        │
+└─────────────────┘ └───────────────┘ └─────────────────┘
+         │                 │                 │
+         ▼                 ▼                 ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                            TUI (Ink)                            │
+│  Transcript │ Input │ StatusBar │ ToolCallView │ DiffView ...  │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 1. CLI / Bootstrap
+Process startup, configuration loading, workspace selection, command dispatch. Thin layer over runtime.
+
+### 2. TUI (Terminal User Interface)
+Presentation and user interaction. Consumes runtime events, submits user actions. **Independent of runtime** — can be replaced by web UI, VS Code extension, or scripted client.
+
+### 3. Agent Runtime
+Conversation state, planning cycle, tool orchestration, budgets, cancellation. **Pure TypeScript, no TUI deps**. Emits typed `RuntimeEvent`s.
+
+### 4. Model Gateway
+Provider-neutral contracts and provider adapters. Handles streaming, tool calling, capabilities, errors, timeouts, response normalization.
+
+### 5. Tool System
+Validated capabilities for filesystem, shell, Git, search, tests, MCP. Central registry, schema validation, permissions, timeouts, structured results.
+
+### 6. Context Engine
+Repository discovery, instruction loading (AGENTS.md/CLAUDE.md), search, context selection, budgeting, compaction.
+
+### 7. Security
+Permission decisions, workspace policy, secret handling, audit trail, sandbox integration (bwrap/sandbox-exec).
+
+### 8. Persistence
+Sessions, event history, configuration metadata, project memory. SQLite via `better-sqlite3`.
+
+### 9. Native Components (Optional)
+Rust via `napi-rs` only where measured performance or OS integration warrants (per ADR-0001).
+
+## Dependency Direction
+
+```
+Presentation (TUI/CLI) → Application Interfaces → Domain Contracts
+Provider Adapters → Domain Contracts
+Tool Implementations → Domain Contracts
+Runtime → Domain Contracts
+```
+
+**The runtime must not import TUI implementation details.**
+**Provider adapters must not own session state or tool policy.**
+
+## Domain Contracts (`src/domain/contracts.ts`)
+
+```typescript
+// Branded types for type safety
+type TaskId = string & { readonly __brand: unique symbol };
+type SessionId = string & { readonly __brand: unique symbol };
+type ToolCallId = string & { readonly __brand: unique symbol };
+type MessageId = string & { readonly __brand: unique symbol };
+
+// Result type for explicit error handling
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+// Core message types
+type Role = "user" | "assistant" | "system" | "tool";
+
+interface Message {
+  id: MessageId;
+  role: Role;
+  content: string;
+  toolCalls?: ToolCall[];
+  toolCallId?: ToolCallId; // for tool result messages
+}
+
+interface ToolCall {
+  id: ToolCallId;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+interface ToolResult {
+  toolCallId: ToolCallId;
+  name: string;
+  output?: string;
+  error?: string;
+}
+
+// Task & Session
+interface Task {
+  id: TaskId;
+  description: string;
+  status: TaskStatus;
+  messages: Message[];
+  results: ToolResult[];
+  error?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+type TaskStatus = "pending" | "running" | "waiting_for_permission" | "completed" | "failed" | "cancelled";
+
+// Loop limits
+interface LoopLimits {
+  maxIterations: number;
+  maxRequests: number;
+  maxToolCalls: number;
+  maxWallClockSeconds: number;
+  maxOutputBytes: number;
+}
+
+type LoopOutcome = "completed" | "failed" | "cancelled" | "waiting_for_permission" | "stopped";
+
+interface TaskReport {
+  taskId: TaskId;
+  status: TaskStatus;
+  outcome: LoopOutcome;
+  iterations: number;
+  requests: number;
+  toolCalls: number;
+  wallClockSeconds: number;
+  actions: ActionPerformed[];
+  filesChanged: string[];
+  checksRun: string[];
+  unverified: string[];
+  results: ToolResult[];
+  error?: string;
+}
+
+interface ActionPerformed {
+  kind: "model_request" | "tool_call";
+  target: string;
+  ok: boolean;
+  detail: string;
+}
+```
+
+## Runtime Events (`src/domain/events.ts`)
+
+```typescript
+type RuntimeEventType =
+  | "user_message_accepted"
+  | "model_request_started"
+  | "model_response_received"
+  | "tool_requested"
+  | "permission_required"
+  | "tool_completed"
+  | "iteration_completed"
+  | "task_finished"
+  | "task_failed"
+  | "task_cancelled";
+
+interface RuntimeEvent<T = unknown> {
+  type: RuntimeEventType;
+  timestamp: Date;
+  payload: T;
+}
+
+// Payloads
+interface UserMessageAcceptedPayload { task: string; }
+interface ModelRequestStartedPayload { request: number; }
+interface ModelResponseReceivedPayload { toolCalls: number; contentLength: number; error?: string; }
+interface ToolRequestedPayload { tool: string; arguments: Record<string, unknown>; }
+interface PermissionRequiredPayload { tool: string; arguments: Record<string, unknown>; }
+interface ToolCompletedPayload { tool: string; ok: boolean; error?: string; durationMs: number; }
+interface IterationCompletedPayload { iteration: number; }
+interface TaskFinishedPayload { report: TaskReport; }
+interface TaskFailedPayload { error: string; }
+interface TaskCancelledPayload { reason: string; }
+```
+
+## Tool System (`src/runtime/tools/`)
+
+### Tool Protocol
+```typescript
+interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: ZodSchema; // zod v4 schema for validation + inference
+  risk: "read" | "write" | "execute" | "dangerous";
+  permission: "read-only" | "ask" | "policy-authorized";
+  timeoutSeconds: number;
+}
+
+interface Tool {
+  spec: ToolSpec;
+  call(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+}
+
+interface ToolContext {
+  workspaceRoot: string;
+  sessionId: SessionId;
+  abortSignal: AbortSignal;
+  permissions: PermissionPolicy;
+  sandbox: SandboxPolicy;
+}
+```
+
+### Built-in Tools
+| Tool | Risk | Permission | Description |
+|---|---|---|---|
+| `read` | read | read-only | Read file contents |
+| `write` | write | ask | Create/write file |
+| `edit` | write | ask | String-replace edit |
+| `multi_edit` | write | ask | Multiple edits in one file |
+| `list` | read | read-only | List directory |
+| `glob` | read | read-only | Find files by pattern |
+| `grep` | read | read-only | Search file contents |
+| `shell` | execute | ask | Execute command (sandboxed) |
+| `git_status` | read | read-only | Git status |
+| `git_diff` | read | read-only | Git diff |
+| `git_log` | read | read-only | Git log |
+| `git_commit` | write | ask | Git commit |
+| `git_push` | execute | ask | Git push |
+| `task` | execute | ask | Delegate to subagent |
+
+## Model Gateway (`src/gateway/`)
+
+### Provider Protocol
+```typescript
+interface Provider {
+  readonly name: string;
+  capabilitiesFor(model: string): ProviderCapabilities;
+  request(model: string, messages: Message[], tools: ToolSchema[]): Promise<ModelResponse>;
+  streamRequest(model: string, messages: Message[], tools: ToolSchema[]): AsyncIterable<StreamChunk>;
+}
+
+interface ProviderCapabilities {
+  model: string;
+  provider: string;
+  streaming: boolean;
+  toolCalling: boolean;
+  vision: boolean;
+  structuredOutput: boolean;
+  maxTokens: number;
+  contextWindow: number;
+}
+
+interface ModelResponse {
+  content: string;
+  toolCalls: ToolCall[];
+  usage?: { inputTokens: number; outputTokens: number };
+  stopReason: "end_turn" | "max_tokens" | "tool_use" | "error";
+  model: string;
+}
+
+type StreamChunk =
+  | { type: "content"; text: string }
+  | { type: "tool_call"; toolCall: ToolCall }
+  | { type: "tool_call_delta"; toolCallId: string; partial: Partial<ToolCall> }
+  | { type: "usage"; usage: { inputTokens: number; outputTokens: number } }
+  | { type: "error"; error: Error };
+```
+
+### Provider Registry
+```typescript
+class ProviderRegistry {
+  register(name: string, factory: () => Provider): void;
+  get(name: string): Provider | undefined;
+  list(): string[];
+  createFromConfig(config: Config): Provider;
+}
+```
+
+## Configuration (`src/config/`)
+
+### chad.toml Schema (Zod)
+```typescript
+const ConfigSchema = z.object({
+  provider: z.string().optional(),
+  model: z.string().optional(),
+  maxIterations: z.int().positive().default(10),
+  maxRequests: z.int().positive().default(20),
+  maxToolCalls: z.int().positive().default(40),
+  maxWallClockSeconds: z.int().positive().default(600),
+  maxOutputBytes: z.int().positive().default(1_000_000),
+  logLevel: z.enum(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]).default("INFO"),
+  // Future: permissions, sandbox, context, etc.
+});
+```
+
+### Precedence
+1. Built-in defaults
+2. Discovered `chad.toml` (walk up from workspace)
+3. Explicit `--config` path
+4. CLI flags (future)
+
+## Persistence (`src/runtime/sessions/store.ts`)
+
+### SQLite Schema (Compatible with Python version)
+```sql
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  description TEXT NOT NULL,
+  status TEXT NOT NULL,
+  provider TEXT,
+  model TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id)
+);
+
+CREATE TABLE events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  timestamp TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  FOREIGN KEY (task_id) REFERENCES tasks(id)
+);
+
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  tool_call_id TEXT,
+  message_id TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (task_id) REFERENCES tasks(id)
+);
+
+CREATE TABLE tool_results (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  output TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (task_id) REFERENCES tasks(id)
+);
+```
+
+## Security (`src/security/`)
+
+### Permission Policy
+```typescript
+type PermissionDecision = "allow" | "ask" | "deny";
+
+interface PermissionRule {
+  tool: string; // exact name or glob pattern
+  decision: PermissionDecision;
+  patterns?: Record<string, string>; // argument patterns
+}
+
+class PermissionPolicy {
+  constructor(rules: PermissionRule[]);
+  decide(tool: string, args: Record<string, unknown>): PermissionDecision;
+}
+```
+
+### Sandbox Policy
+```typescript
+interface SandboxPolicy {
+  readonly enabled: boolean;
+  readonly network: NetworkPolicy;
+  readonly filesystem: FilesystemPolicy;
+  readonly credentials: CredentialsPolicy;
+}
+
+interface NetworkPolicy {
+  allowUnixSockets: string[];
+  allowAllUnixSockets: boolean;
+  allowLocalBinding: boolean;
+  allowedDomains: string[];
+  httpProxyPort?: number;
+  socksProxyPort?: number;
+}
+```
+
+## TUI Architecture (`src/tui/`)
+
+### Component Hierarchy
+```tsx
+<App>
+  <Header showClock />
+  <Transcript>
+    <MessageList>
+      <UserMessage />
+      <AssistantMessage streaming={true} />
+      <ToolCallView expanded={false} />
+      <ToolResultView />
+      <SystemMessage />
+      <ErrorMessage />
+    </MessageList>
+  </Transcript>
+  <StatusBar provider={} model={} permissions={} budget={} activity={} />
+  <Input
+    multiline
+    history={[]}
+    onSubmit={handleSubmit}
+    onSlashCommand={handleSlashCommand}
+  />
+  <Footer />
+  {permissionPrompt && <PermissionPrompt />}
+  {modelSelector && <ModelSelector />}
+</App>
+```
+
+### Event Flow
+```
+User Input → Slash Command? → handleSlashCommand
+         → Task Submit   → runtime.submit(task)
+                                    ↓
+                    RuntimeEvent stream → useRuntime hook → State updates
+                                    ↓
+                    Transcript re-renders incrementally
+```
+
+### Slash Commands
+| Command | Description |
+|---|---|
+| `/provider [provider]` | Browse models, grouped by price |
+| `/provider providers` | List catalog providers |
+| `/provider use <n>` | Save model from catalog |
+| `/model [model]` | Show/set current model |
+| `/compact` | Compact context |
+| `/rewind [n]` | Rewind to message n |
+| `/cd <path>` | Change workspace |
+| `/session list|resume|delete|compact` | Session management |
+| `/config get|set|path` | Config management |
+| `/status` | Show runtime status |
+| `/help` | Show help |
+
+## Quality Attributes
+
+| Attribute | Target |
+|---|---|
+| Testability | All logic testable without live credentials (FakeProvider, mocked fetch) |
+| Provider Portability | Add new provider in < 200 lines adapter |
+| Observable Execution | Every step emits RuntimeEvent; TUI reflects reality |
+| Cancellable | Ctrl+C / AbortSignal propagates to provider stream and tools |
+| Safe Filesystem | `resolveWithin` on every call; symlink escape rejected |
+| Predictable Budgets | LoopLimits enforced; output truncated; wall-clock tracked |
+| Recoverable Sessions | SQLite persistence; resume from any completed task |
+| Minimal Dependencies | < 20 runtime deps; no framework lock-in |
+
+## Migration Status
+
+| Component | Python | TypeScript | Status |
+|---|---|---|---|
+| Domain Contracts | ✅ | 📋 Planned | Phase 1 |
+| Config Loader | ✅ | 📋 Planned | Phase 1 |
+| CLI Bootstrap | ✅ | 📋 Planned | Phase 1 |
+| Provider Contracts | ✅ | 📋 Planned | Phase 2 |
+| Anthropic Adapter | ✅ | 📋 Planned | Phase 2 |
+| OpenAI Adapter | ✅ | 📋 Planned | Phase 2 |
+| Google Adapter | ✅ | 📋 Planned | Phase 2 |
+| NVIDIA Adapter | ✅ | 📋 Planned | Phase 2 |
+| LapisLLM Adapter | ✅ | 📋 Planned | Phase 2 |
+| Fake Provider | ✅ | 📋 Planned | Phase 2 |
+| Model Catalog | ✅ | 📋 Planned | Phase 2 |
+| Tool Registry | ✅ | 📋 Planned | Phase 3 |
+| Read/List/Glob/Grep | ✅ | 📋 Planned | Phase 3 |
+| Edit/MultiEdit | ✅ | 📋 Planned | Phase 3 |
+| Write | ❌ | 📋 Planned | Phase 3 |
+| Shell | ✅ | 📋 Planned | Phase 3 |
+| Git Status/Diff/Log | ✅ | 📋 Planned | Phase 3 |
+| Git Commit/Push | ❌ | 📋 Planned | Phase 3 |
+| Permission Policy | ✅ | 📋 Planned | Phase 3 |
+| Sandbox (bwrap) | ❌ | 📋 Planned | Phase 3 |
+| AgentLoop | ✅ | 📋 Planned | Phase 3 |
+| SessionStore (SQLite) | ✅ | 📋 Planned | Phase 3 |
+| Context Discovery | ✅ | 📋 Planned | Phase 5 |
+| Instruction Loading | ✅ | 📋 Planned | Phase 5 |
+| Context Compaction | ❌ | 📋 Planned | Phase 5 |
+| TUI (Textual) | 🟡 Standalone | 📋 Planned (Ink) | Phase 4 |
+| TUI-Runtime Connect | ❌ | 📋 Planned | Phase 4 |
+| Slash Commands | 🟡 /provider only | 📋 Planned | Phase 4 |
+| Debian Packaging | ✅ | 📋 Planned | Phase 6 |
+| APT Repository | ✅ | 📋 Planned | Phase 6 |
+
+---
+
+*This document will be updated as migration progresses. The Python implementation in `src/chad/` remains the source of truth until TypeScript parity is achieved and verified.*

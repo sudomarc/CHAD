@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import os
 import shutil
@@ -12,6 +13,8 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+SUPPORTED_ARCHITECTURES = ("amd64", "i386")
 
 
 def run(command: list[str]) -> str:
@@ -42,28 +45,32 @@ def build_repository(package: Path, output: Path, version: str) -> None:
     repo = output / "apt"
     pool = repo / "pool" / "main" / "c" / "chad"
     distribution = repo / "dists" / "stable"
-    index_dir = distribution / "main" / "binary-amd64"
     pool.mkdir(parents=True, exist_ok=True)
-    index_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(package, pool / package.name)
 
     # dpkg-scanpackages must run from the repository root so filenames in
-    # Packages are relative to the repository URL.
-    scanned = subprocess.run(
-        ["dpkg-scanpackages", "--arch", "amd64", "pool/main/c/chad"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    packages_path = index_dir / "Packages"
-    packages_path.write_text(scanned.stdout, encoding="utf-8")
-    with packages_path.open("rb") as source, (index_dir / "Packages.gz").open("wb") as target:
-        import gzip
-        with gzip.GzipFile(filename="", mode="wb", fileobj=target, compresslevel=9, mtime=0) as zipped:
-            shutil.copyfileobj(source, zipped)
-
-    files = [packages_path, index_dir / "Packages.gz"]
+    # Packages are relative to the repository URL. Architecture-independent
+    # packages (Architecture: all) are indexed for each supported client arch.
+    files: list[Path] = []
+    for architecture in SUPPORTED_ARCHITECTURES:
+        index_dir = distribution / "main" / f"binary-{architecture}"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        scanned = subprocess.run(
+            ["dpkg-scanpackages", "--arch", architecture, "pool/main/c/chad"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        packages_path = index_dir / "Packages"
+        packages_path.write_text(scanned.stdout, encoding="utf-8")
+        compressed_path = index_dir / "Packages.gz"
+        with packages_path.open("rb") as source, compressed_path.open("wb") as target:
+            with gzip.GzipFile(
+                filename="", mode="wb", fileobj=target, compresslevel=9, mtime=0
+            ) as zipped:
+                shutil.copyfileobj(source, zipped)
+        files.extend((packages_path, compressed_path))
     hashes = []
     for path in files:
         # Release index paths are relative to the directory containing Release.
@@ -76,7 +83,7 @@ def build_repository(package: Path, output: Path, version: str) -> None:
         "Label: CHAD\n"
         "Suite: stable\n"
         "Codename: stable\n"
-        "Architectures: amd64\n"
+        f"Architectures: {' '.join(SUPPORTED_ARCHITECTURES)}\n"
         "Components: main\n"
         "Description: CHAD signed APT repository\n"
         f"Date: {datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')}\n"

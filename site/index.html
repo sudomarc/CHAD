@@ -121,7 +121,7 @@
       <section id="installation">
         <div class="section-head">
           <h2>Installer CHAD</h2>
-          <p class="section-copy">Sur amd64, utilise le dépôt APT signé pour installer CHAD et recevoir ses mises à jour. Le paquet Debian direct sert de solution de secours ou d'alternative pour les autres architectures compatibles.</p>
+          <p class="section-copy">Sur amd64 et i386, utilise le dépôt APT signé pour installer CHAD et recevoir ses mises à jour. Le paquet Debian direct sert de solution de secours ou d'alternative pour les autres architectures compatibles.</p>
         </div>
 
         <div class="install-grid">
@@ -129,9 +129,9 @@
             <div id="apt-active" class="hidden">
               <span class="status">Dépôt signé disponible</span>
               <h3>Debian / Ubuntu — APT</h3>
-              <p>Dépôt signé recommandé sur les systèmes <code>amd64</code>. Les index de paquets sont générés et publiés avec la signature CHAD.</p>
+              <p>Dépôt signé recommandé sur les systèmes <code>amd64</code> et <code>i386</code>. Les deux index de paquets sont générés et publiés avec la signature CHAD.</p>
               <div class="step">
-                <span class="step-label">1. Vérifier l'architecture (doit afficher amd64)</span>
+                <span class="step-label">1. Vérifier l'architecture (doit afficher amd64 ou i386)</span>
                 <div class="command">dpkg --print-architecture<button class="copy" data-copy="dpkg --print-architecture">Copier</button></div>
               </div>
               <div class="step">
@@ -140,7 +140,7 @@
               </div>
               <div class="step">
                 <span class="step-label">3. Ajouter la source APT</span>
-                <div class="command">echo "deb [arch=amd64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list<button class="copy" data-copy='echo "deb [arch=amd64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list'>Copier</button></div>
+                <div class="command">echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list<button class="copy" data-copy='echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list'>Copier</button></div>
               </div>
               <div class="step">
                 <span class="step-label">4. Actualiser et vérifier la présence du paquet</span>
@@ -229,18 +229,18 @@
           <h3>Erreur « Unable to locate package chad »</h3>
           <p>Vérifie l'architecture et la version candidate avant de relancer l'installation.</p>
           <div class="step">
-            <span class="step-label">1. Architecture native (le dépôt APT CHAD prend actuellement en charge amd64)</span>
+            <span class="step-label">1. Architecture native (le dépôt APT CHAD prend en charge amd64 et i386)</span>
             <div class="command">dpkg --print-architecture<button class="copy" data-copy="dpkg --print-architecture">Copier</button></div>
           </div>
           <div class="step">
             <span class="step-label">2. Vérifier si APT connaît le paquet</span>
             <div class="command">apt-cache policy chad<button class="copy" data-copy="apt-cache policy chad">Copier</button></div>
           </div>
-          <p>Si <code>Candidate: (none)</code> apparaît, même après <code>sudo apt update</code>, ne désactive pas la vérification des signatures. Sur amd64, renouvelle les index CHAD :</p>
+          <p>Si <code>Candidate: (none)</code> apparaît, même après <code>sudo apt update</code>, ne désactive pas la vérification des signatures. Sur amd64 ou i386, renouvelle les index CHAD :</p>
           <div class="step">
             <div class="command">sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD* && sudo apt update<button class="copy" data-copy="sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD* && sudo apt update">Copier</button></div>
           </div>
-          <p>Vérifie ensuite <code>apt-cache policy chad</code>. Si aucune version candidate n'apparaît, utilise le paquet Debian direct ci-dessus. Si l'architecture n'est pas amd64, utilise également le paquet direct, compatible grâce à <code>Architecture: all</code>, sous réserve de Python 3.11+.</p>
+          <p>Vérifie ensuite <code>apt-cache policy chad</code>. Si aucune version candidate n'apparaît, utilise le paquet Debian direct ci-dessus. Pour une architecture autre que amd64 et i386, utilise également le paquet direct, compatible grâce à <code>Architecture: all</code>, sous réserve de Python 3.11+.</p>
           <div class="notice">Le message <code>Hit: ... CHAD ... InRelease</code> ne suffit pas à confirmer que le paquet est installable. Ne configure jamais <code>trusted=yes</code> et ne désactive jamais <code>apt-secure</code>.</div>
         </div>
       </section>
@@ -252,7 +252,7 @@
         </div>
         <div class="requirements">
           <div class="requirement"><strong>Python 3.11+</strong><span>Fourni par le système ou installé séparément.</span></div>
-          <div class="requirement"><strong>Debian / Ubuntu</strong><span>APT CHAD : amd64 uniquement. Le paquet direct est Architecture: all.</span></div>
+          <div class="requirement"><strong>Debian / Ubuntu</strong><span>APT CHAD : amd64 et i386. Le paquet Debian est Architecture: all.</span></div>
           <div class="requirement"><strong>Fournisseur de modèle</strong><span>Une clé API est nécessaire pour appeler un vrai modèle distant.</span></div>
         </div>
       </section>

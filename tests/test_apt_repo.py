@@ -84,19 +84,29 @@ class AptRepositoryTests(unittest.TestCase):
             )
 
             repo = output / "apt"
-            packages_index = repo / "dists/stable/main/binary-amd64/Packages"
-            self.assertIn("Package: chad", packages_index.read_text(encoding="utf-8"))
-            self.assertIn("Architecture: all", packages_index.read_text(encoding="utf-8"))
-            self.assertTrue((repo / "dists/stable/main/binary-amd64/Packages.gz").is_file())
             self.assertTrue((repo / "dists/stable/Release").is_file())
             release_content = (repo / "dists/stable/Release").read_text(encoding="utf-8")
+            self.assertIn("Architectures: amd64 i386\n", release_content)
+            for architecture in ("amd64", "i386"):
+                with self.subTest(architecture=architecture):
+                    index_dir = repo / "dists" / "stable" / "main" / f"binary-{architecture}"
+                    packages_index = index_dir / "Packages"
+                    index_content = packages_index.read_text(encoding="utf-8")
+                    self.assertIn("Package: chad", index_content)
+                    self.assertIn("Architecture: all", index_content)
+                    self.assertTrue((index_dir / "Packages.gz").is_file())
+
             release_hashes = release_content.split("SHA256:\n", 1)[1].splitlines()
             indexed_paths = {
                 line.split()[-1] for line in release_hashes if line.strip()
             }
             self.assertEqual(
                 indexed_paths,
-                {"main/binary-amd64/Packages", "main/binary-amd64/Packages.gz"},
+                {
+                    f"main/binary-{architecture}/{index_name}"
+                    for architecture in ("amd64", "i386")
+                    for index_name in ("Packages", "Packages.gz")
+                },
             )
             self.assertTrue((repo / "dists/stable/Release.gpg").is_file())
             self.assertTrue((repo / "dists/stable/InRelease").is_file())

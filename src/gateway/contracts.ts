@@ -1,0 +1,131 @@
+/**
+ * Provider-neutral model gateway contracts.
+ * The runtime consumes these contracts; provider adapters implement them.
+ */
+
+import type {
+  Message,
+  ToolCall,
+  ToolCallId,
+  ProviderName,
+  ModelName,
+} from '../domain/contracts.js';
+
+export type { ProviderName, ModelName } from '../domain/contracts.js';
+
+// ============================================================================
+// Provider Capabilities
+// ============================================================================
+
+export interface ProviderCapabilities {
+  readonly model: ModelName;
+  readonly provider: ProviderName;
+  readonly streaming: boolean;
+  readonly toolCalling: boolean;
+  readonly vision: boolean;
+  readonly structuredOutput: boolean;
+  readonly maxTokens: number;
+  readonly contextWindow: number;
+}
+
+// ============================================================================
+// Model Response
+// ============================================================================
+
+export interface ModelResponse {
+  readonly content: string;
+  readonly toolCalls: readonly ToolCall[];
+  readonly usage?: {
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+  };
+  readonly stopReason: 'end_turn' | 'max_tokens' | 'tool_use' | 'error';
+  readonly model: ModelName;
+}
+
+// ============================================================================
+// Streaming Chunks
+// ============================================================================
+
+export type StreamChunk =
+  | { readonly type: 'content'; readonly text: string }
+  | { readonly type: 'tool_call'; readonly toolCall: ToolCall }
+  | { readonly type: 'tool_call_delta'; readonly toolCallId: ToolCallId; readonly partial: Partial<ToolCall> }
+  | { readonly type: 'usage'; readonly usage: { readonly inputTokens: number; readonly outputTokens: number } }
+  | { readonly type: 'error'; readonly error: Error };
+
+// ============================================================================
+// Tool Schema (for provider requests)
+// ============================================================================
+
+export interface ToolSchema {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+// ============================================================================
+// Provider Protocol
+// ============================================================================
+
+export interface Provider {
+  readonly name: ProviderName;
+  capabilitiesFor(model: ModelName): ProviderCapabilities;
+  request(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse>;
+  streamRequest?(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk>;
+}
+
+// ============================================================================
+// Provider Registry
+// ============================================================================
+
+export interface ProviderFactory {
+  (config: ProviderConfig): Provider;
+}
+
+export interface ProviderConfig {
+  readonly apiKey?: string;
+  readonly baseUrl?: string;
+  readonly timeout?: number;
+  readonly extraHeaders?: Readonly<Record<string, string>>;
+}
+
+export interface ProviderRegistry {
+  register(name: ProviderName, factory: ProviderFactory): void;
+  get(name: ProviderName): Provider | undefined;
+  list(): readonly ProviderName[];
+  createFromConfig(config: { provider: ProviderName; model?: ModelName; apiKey?: string }): Provider;
+}
+
+// ============================================================================
+// Model Catalog
+// ============================================================================
+
+export interface CatalogModel {
+  readonly id: string;
+  readonly name: string;
+  readonly inputPrice: number | null;
+  readonly outputPrice: number | null;
+  readonly toolCall: boolean | null;
+  readonly contextLimit: number | null;
+  readonly priceStatus: 'free' | 'paid' | 'unknown';
+}
+
+export interface ProviderCatalog {
+  readonly provider: ProviderName;
+  readonly providerName: string;
+  readonly models: readonly CatalogModel[];
+  readonly liveInventoryVerified: boolean | null;
+  readonly warning: string | null;
+}
+
+// Supported catalog providers (using string keys for compatibility)
+export const SUPPORTED_CATALOG_PROVIDERS = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google Gemini',
+  nvidia: 'NVIDIA NIM',
+  lapisllm: 'LapisLLM',
+} as const;
+
+export type CatalogProviderName = keyof typeof SUPPORTED_CATALOG_PROVIDERS;

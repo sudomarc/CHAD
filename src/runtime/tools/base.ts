@@ -36,16 +36,32 @@ export class WorkspaceEscapeError extends Error {
 // Path Resolution
 // ============================================================================
 
+/**
+ * Resolve a path inside the workspace.
+ *
+ * The containment check compares path components, not string prefixes: a
+ * prefix check would reject every descendant on Windows (`C:\repo\file` does
+ * not start with `C:\repo/`) and would accept a sibling directory that shares
+ * the prefix (`/repo-evil` against `/repo`).
+ */
 export function resolveWithin(workspace: string, ...parts: string[]): string {
   const root = resolve(workspace);
   const target = resolve(root, ...parts);
-  if (!target.startsWith(`${root}/`) && target !== root) {
+  const relativePath = relative(root, target);
+
+  // The workspace itself is allowed; anything outside it is not.
+  if (relativePath === '') {
+    return target;
+  }
+
+  if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
     throw new WorkspaceEscapeError(target);
   }
+
   return target;
 }
 
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 // ============================================================================
 // Tool Protocol

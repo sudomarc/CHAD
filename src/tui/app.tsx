@@ -142,12 +142,16 @@ export function TuiApp({
       try {
         runtimeProvider = resolveProvider(provider);
       } catch (error) {
-        store.addSystemMessage(
+        // The requested provider cannot be used: report it instead of
+        // answering with the fake model, which would report work that was
+        // never done.
+        store.addError(
           `Could not initialise provider '${provider}': ${
             error instanceof Error ? error.message : String(error)
-          }. Falling back to the fake provider.`
+          }. Set ${provider.toUpperCase()}_API_KEY or choose another provider.`
         );
-        runtimeProvider = new FakeProvider();
+        refresh();
+        return;
       }
 
       const task = new Task(`tui-${Date.now()}`, text);
@@ -168,6 +172,9 @@ export function TuiApp({
           maxOutputBytes: 1_000_000,
         },
         streaming: true,
+        // The tools must work in the configured workspace, not in the
+        // directory the terminal happens to be started from.
+        workspaceRoot,
         permissionResolver: async (request) => {
           setPendingPermission(request);
           const resolution = await brokerRef.current.request(request);
@@ -196,7 +203,7 @@ export function TuiApp({
         refresh();
       }
     },
-    [effectiveModel, provider, refresh, registry, resolveProvider, standalone]
+    [effectiveModel, provider, refresh, registry, resolveProvider, standalone, workspaceRoot]
   );
 
   // ==========================================================================

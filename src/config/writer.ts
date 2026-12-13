@@ -10,6 +10,19 @@ import { ConfigSchema } from './schema.js';
 
 const _CONFIG_FILENAME = 'chad.toml';
 
+/**
+ * Whether an error means "the file does not exist".
+ *
+ * Only this case may be treated as "no configuration yet": every other
+ * failure (unreadable file, invalid TOML) must stop the write so existing
+ * settings are never silently dropped.
+ */
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
+  );
+}
+
 // ============================================================================
 // Atomic Write
 // ============================================================================
@@ -44,13 +57,22 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   let existingMode = 0o600;
   let existingData: Record<string, unknown> = {};
 
+  let exists = true;
   try {
     const stats = await stat(configPath);
     existingMode = stats.mode & 0o777;
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    exists = false;
+  }
+
+  if (exists) {
+    // An existing file must be readable and valid: an unreadable or malformed
+    // configuration is reported instead of being replaced.
     existingContent = await readFile(configPath, 'utf-8');
     existingData = parseToml(existingContent) as Record<string, unknown>;
-  } catch {
-    // File doesn't exist, will create
   }
 
   // Validate existing [chad] section
@@ -154,13 +176,22 @@ export async function writeConfigValue(
   let existingMode = 0o600;
   let existingData: Record<string, unknown> = {};
 
+  let exists = true;
   try {
     const stats = await stat(target);
     existingMode = stats.mode & 0o777;
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    exists = false;
+  }
+
+  if (exists) {
+    // A file that exists must be readable and valid: an unreadable or
+    // malformed configuration is reported instead of being replaced.
     existingContent = await readFile(target, 'utf-8');
     existingData = parseToml(existingContent) as Record<string, unknown>;
-  } catch {
-    // File doesn't exist yet; a new one is created below.
   }
 
   if (existingData.chad && typeof existingData.chad !== 'object') {

@@ -136,10 +136,11 @@ export class GoogleProvider implements Provider {
   /**
    * Convert the neutral message history into the Gemini `contents` format.
    *
-   * Gemini pairs a model turn containing `functionCall` parts with a
-   * `function` turn containing the matching `function_response`. The
-   * response must repeat the function name, so the names are collected from
-   * the assistant turns while the history is walked.
+   * Gemini pairs a model turn containing `functionCall` parts with a user
+   * turn containing the matching `function_response` parts. The response
+   * must repeat the function name, so the names are collected from the
+   * assistant turns while the history is walked. The results of one batch
+   * share a single turn, in call order.
    */
   private formatMessages(messages: readonly Message[]): {
     contents: any[];
@@ -149,6 +150,8 @@ export class GoogleProvider implements Provider {
     const contents: any[] = [];
     /** Function name for every tool call id seen so far. */
     const functionNames = new Map<string, string>();
+    /** Whether the last content is a turn of tool results. */
+    let lastWasToolResult = false;
 
     for (const m of messages) {
       if (m.role === 'system') {
@@ -158,17 +161,20 @@ export class GoogleProvider implements Provider {
 
       if (m.role === 'tool') {
         const name = m.toolCallId ? (functionNames.get(m.toolCallId) ?? '') : '';
-        contents.push({
-          role: 'function',
-          parts: [
-            {
-              function_response: {
-                name,
-                response: { content: m.content },
-              },
-            },
-          ],
-        });
+        const part = {
+          function_response: {
+            name,
+            response: { content: m.content },
+          },
+        };
+
+        const previous = lastWasToolResult ? contents.at(-1) : undefined;
+        if (previous) {
+          previous.parts.push(part);
+        } else {
+          contents.push({ role: 'user', parts: [part] });
+          lastWasToolResult = true;
+        }
         continue;
       }
 
@@ -182,6 +188,7 @@ export class GoogleProvider implements Provider {
           parts.push({ functionCall: { name: call.name, args: call.arguments } });
         }
         contents.push({ role: 'model', parts });
+        lastWasToolResult = false;
         continue;
       }
 
@@ -190,6 +197,7 @@ export class GoogleProvider implements Provider {
         role,
         parts: [{ text: m.content }],
       });
+      lastWasToolResult = false;
     }
 
     return {

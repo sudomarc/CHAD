@@ -10,6 +10,7 @@ import type {
   ModelName,
   Task,
   TaskReport,
+  ToolCall,
   ToolCallId,
   ToolResult,
 } from '../domain/contracts.js';
@@ -164,7 +165,7 @@ export class AgentLoop implements EventEmitter {
 
   async run(): Promise<TaskReport> {
     if (this.task.isTerminal()) {
-      return this.createReport('failed', 'Task is already terminal');
+      return this.finish('failed', 'Task is already terminal');
     }
 
     this.startTime = Date.now();
@@ -200,10 +201,10 @@ export class AgentLoop implements EventEmitter {
       if (limitError) {
         if (this.cancelled) {
           this.task.transition('cancelled');
-          return this.createReport('cancelled', 'Cancelled');
+          return this.finish('cancelled', 'Cancelled');
         }
         this.task.transition('failed');
-        return this.createReport('stopped', limitError);
+        return this.finish('stopped', limitError);
       }
 
       this.iterations++;
@@ -232,7 +233,7 @@ export class AgentLoop implements EventEmitter {
           error: error instanceof Error ? error.message : String(error),
         });
         this.task.transition('failed');
-        return this.createReport(
+        return this.finish(
           'failed',
           `Provider error: ${error instanceof Error ? error.message : String(error)}`
         );
@@ -262,7 +263,7 @@ export class AgentLoop implements EventEmitter {
         };
         this.task.messages.push(assistantMessage);
         this.task.transition('completed');
-        return this.createReport('completed');
+        return this.finish('completed');
       }
 
       // Keep the assistant turn (with its tool calls) in the history: providers
@@ -279,11 +280,18 @@ export class AgentLoop implements EventEmitter {
         this.task.transition('running');
       }
 
-      for (const toolCall of response.toolCalls) {
+      for (const [callIndex, toolCall] of response.toolCalls.entries()) {
         this.toolCalls++;
         if (this.toolCalls > this.limits.maxToolCalls) {
+          // Every announced call needs a result, otherwise the provider
+          // rejects the history: a tool call without a matching tool result
+          // is an invalid request.
+          await this.recordUnansweredCalls(
+            response.toolCalls.slice(callIndex),
+            'Tool call limit exhausted'
+          );
           this.task.transition('failed');
-          return this.createReport('stopped', 'Tool call limit exhausted');
+          return this.finish('stopped', 'Tool call limit exhausted');
         }
 
         await this.emitEvent('tool_requested', {
@@ -331,8 +339,15 @@ export class AgentLoop implements EventEmitter {
 
           if (!this.options.permissionResolver) {
             // No interactive surface available: fail closed.
+            await this.recordUnansweredCalls(
+              response.toolCalls.slice(callIndex),
+              'Permission required, but no interactive resolver is available'
+            );
             this.task.transition('waiting_for_permission');
-            return this.createReport('waiting_for_permission');
+            return this.finish(
+              'waiting_for_permission',
+              'Permission required, but no interactive resolver is available'
+            );
           }
 
           const resolution = await this.options.permissionResolver(request);
@@ -370,8 +385,13 @@ export class AgentLoop implements EventEmitter {
             risk: tool.spec.risk,
             decision: 'deny',
           });
+          // The call is refused: record a result so the history stays valid.
+          await this.recordUnansweredCalls(
+            response.toolCalls.slice(callIndex),
+            'Permission denied by policy'
+          );
           this.task.transition('waiting_for_permission');
-          return this.createReport('waiting_for_permission');
+          return this.finish('waiting_for_permission', 'Permission denied by policy');
         }
 
         // Execute tool
@@ -545,6 +565,67 @@ export class AgentLoop implements EventEmitter {
   private buildSystemPrompt(task: Task): string {
     return `You are CHAD, a local-first coding agent. Solve the user's task using the available tools, then state your final answer.
 Task: ${task.description}`;
+  }
+
+  /**
+   * Record a result for calls that were announced but never executed.
+   *
+   * Providers require every tool call to be followed by a matching result.
+   * When a batch stops early — a limit, a refusal or a missing resolver —
+   * the remaining calls are recorded as refused so the history stays valid.
+   */
+  private async recordUnansweredCalls(calls: readonly ToolCall[], reason: string): Promise<void> {
+    for (const call of calls) {
+      this.task.results.push({
+        toolCallId: call.id,
+        name: call.name,
+        error: reason,
+      });
+      this.task.messages.push({
+        id: newMessageId(),
+        role: 'tool',
+        content: reason,
+        toolCallId: call.id,
+      });
+      await this.emitEvent('tool_completed', {
+        tool: call.name,
+        toolCallId: call.id,
+        ok: false,
+        error: reason,
+        durationMs: 0,
+      });
+    }
+  }
+
+  /**
+   * End the run and publish the terminal event.
+   *
+   * Every run ends with exactly one terminal event, so a client can rely on
+   * it instead of inspecting the returned report.
+   */
+  private async finish(outcome: LoopOutcome, error?: string): Promise<TaskReport> {
+    const report = this.createReport(outcome, error);
+
+    switch (outcome) {
+      case 'completed':
+        await this.emitEvent('task_finished', { report });
+        break;
+      case 'cancelled':
+        await this.emitEvent('task_cancelled', {
+          taskId: this.task.id,
+          reason: error ?? 'Cancelled',
+        });
+        break;
+      default:
+        await this.emitEvent('task_failed', {
+          taskId: this.task.id,
+          error: error ?? outcome,
+          status: this.task.status,
+        });
+        break;
+    }
+
+    return report;
   }
 
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {

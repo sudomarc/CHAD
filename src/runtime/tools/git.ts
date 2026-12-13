@@ -7,6 +7,25 @@ import type { ToolResult } from '../../domain/contracts.js';
 import { BaseTool } from './base.js';
 import type { ShellTool } from './shell.js';
 
+/**
+ * Git configuration that disables command-executing features.
+ *
+ * `core.fsmonitor` runs a program during `git status` and `diff.external` /
+ * textconv run a program during `git diff`. The read-only tools are allowed
+ * without a prompt, so those features are switched off: a repository
+ * configuration must not be able to execute code through a read-only tool.
+ */
+const SAFE_GIT_CONFIG = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.untrackedCache=false',
+  '-c',
+  'diff.external=',
+  '-c',
+  'diff.noprefix=false',
+];
+
 // ============================================================================
 // Git Status Tool
 // ============================================================================
@@ -36,7 +55,7 @@ export class GitStatusTool extends BaseTool {
   ): Promise<ToolResult> {
     const result = await this.shell.call(
       {
-        command: ['git', 'status', '--porcelain'],
+        command: ['git', ...SAFE_GIT_CONFIG, 'status', '--porcelain'],
         cwd: args.path,
         timeoutSeconds: this.spec.timeoutSeconds,
       },
@@ -75,7 +94,7 @@ export class GitDiffTool extends BaseTool {
     args: z.infer<typeof GitDiffSchema>,
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
-    const cmd = ['git', 'diff'];
+    const cmd = ['git', ...SAFE_GIT_CONFIG, 'diff', '--no-ext-diff', '--no-textconv'];
     if (args.staged) cmd.push('--staged');
     if (args.file) cmd.push('--', args.file);
 
@@ -117,7 +136,7 @@ export class GitLogTool extends BaseTool {
     args: z.infer<typeof GitLogSchema>,
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
-    const cmd = ['git', 'log'];
+    const cmd = ['git', ...SAFE_GIT_CONFIG, 'log'];
     if (args.oneline) cmd.push('--oneline');
     cmd.push(`-n${args.maxCount}`);
     if (args.file) cmd.push('--', args.file);

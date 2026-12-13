@@ -364,6 +364,95 @@ describe('AgentLoop message history', () => {
 });
 
 describe('AgentLoop tool events', () => {
+  it('ends every run with exactly one terminal event', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([response('hello')]);
+    const task = new Task('task-terminal-event', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const terminal = events.filter(
+      (event) =>
+        event.type === 'task_finished' ||
+        event.type === 'task_failed' ||
+        event.type === 'task_cancelled'
+    );
+    expect(terminal).toHaveLength(1);
+    expect(terminal[0]?.type).toBe('task_finished');
+  });
+
+  it('reports a failure when the provider cannot be used', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([]);
+    const task = new Task('task-provider-error', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('failed');
+    const failure = events.find((event) => event.type === 'task_failed');
+    expect(failure).toBeDefined();
+  });
+
+  it('answers every announced call when the tool call limit stops the batch', async () => {
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'one' } },
+        { id: 'call-2' as ToolCallId, name: 'echo', arguments: { text: 'two' } },
+      ]),
+    ]);
+    const task = new Task('task-limit', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits: { ...limits, maxToolCalls: 1 },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('stopped');
+    // The provider requires a result for every call it announced.
+    const announced = task.messages.find((message) => message.toolCalls?.length === 2);
+    const results = task.messages.filter((message) => message.role === 'tool');
+    expect(announced).toBeDefined();
+    expect(results).toHaveLength(2);
+    expect(results.map((message) => message.toolCallId)).toEqual(['call-1', 'call-2']);
+  });
+
   it('stamps the tool result with the id of the call that produced it', async () => {
     const provider = new ScriptedProvider([
       response('calling echo', [

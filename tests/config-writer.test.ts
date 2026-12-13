@@ -2,7 +2,7 @@
  * Configuration writer: atomic writes that preserve unrelated settings.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -96,6 +96,39 @@ describe('writeConfigValue', () => {
     expect(content).toContain('[other]');
     expect(content).toContain('[chad]');
     expect(content).toContain('maxRequests = 5');
+  });
+
+  it('refuses to replace a file that cannot be parsed', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    const broken = '[chad\nprovider = "openai"\n';
+    await writeFile(configPath, broken, 'utf-8');
+
+    await expect(writeConfigValue(configPath, 'maxRequests', 5)).rejects.toThrow();
+
+    // The damaged file is left untouched instead of being overwritten.
+    expect(await readFile(configPath, 'utf-8')).toBe(broken);
+  });
+
+  it('refuses to replace a file that cannot be read', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(configPath, '[chad]\nprovider = "openai"\n', 'utf-8');
+    await chmod(configPath, 0o000);
+
+    try {
+      // Running as a user that cannot read the file: the write must fail
+      // instead of replacing the settings. A privileged user can still read
+      // the file, in which case the write succeeds.
+      const readable = await readFile(configPath, 'utf-8').then(
+        () => true,
+        () => false
+      );
+      if (!readable) {
+        await expect(writeConfigValue(configPath, 'maxRequests', 5)).rejects.toThrow();
+        expect(await readFile(configPath, 'utf-8').catch(() => '')).not.toContain('maxRequests');
+      }
+    } finally {
+      await chmod(configPath, 0o600);
+    }
   });
 });
 

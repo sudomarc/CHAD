@@ -238,4 +238,29 @@ describe('TuiApp', () => {
     );
     expect(frame).toContain('Permission denied by user');
   });
+
+  it('reports a provider that cannot be initialised instead of using the fake model', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="anthropic"
+        model="claude-test"
+        createProvider={() => {
+          throw new Error('Anthropic API key is required (ANTHROPIC_API_KEY)');
+        }}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('summarise the project');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) =>
+      value.includes('Could not initialise provider')
+    );
+    expect(frame).toContain('ANTHROPIC_API_KEY');
+    // The fake model must not answer on behalf of the failed provider.
+    expect(frame).not.toContain('\n ok\n');
+  });
 });

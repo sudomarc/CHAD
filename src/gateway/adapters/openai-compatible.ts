@@ -93,9 +93,10 @@ export abstract class OpenAICompatibleProvider implements Provider {
     }
 
     const stream = await this.postStream('/chat/completions', body);
-    // The provider streams tool arguments as raw JSON fragments; keep the
-    // identifier of the most recent call so later fragments can be attached.
-    let lastToolCallId = '';
+    // The provider streams tool arguments as raw JSON fragments. Every
+    // fragment belongs to the call at its `index`; the identifier is only
+    // sent with the first fragment of a call, so it is remembered per index.
+    const toolCallIds = new Map<number, string>();
 
     for await (const chunk of stream) {
       const choice = chunk.choices?.[0];
@@ -107,14 +108,15 @@ export abstract class OpenAICompatibleProvider implements Provider {
 
       if (choice.delta?.tool_calls) {
         for (const toolCall of choice.delta.tool_calls) {
-          const id = toolCall.id || lastToolCallId;
+          const index = toolCall.index ?? 0;
           const name = toolCall.function?.name ?? '';
           const argumentsDelta = toolCall.function?.arguments ?? '';
 
           if (toolCall.id) {
-            lastToolCallId = toolCall.id;
+            toolCallIds.set(index, toolCall.id);
           }
 
+          const id = toolCall.id || toolCallIds.get(index) || '';
           if (!id) {
             continue;
           }

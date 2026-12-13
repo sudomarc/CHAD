@@ -130,21 +130,21 @@ configCmd
   .command('get <key>')
   .description('Get a configuration value')
   .action(async (key) => {
-    await configGet(key);
+    await configGet(key, program.opts());
   });
 
 configCmd
   .command('set <key> <value>')
   .description('Set a configuration value')
   .action(async (key, value) => {
-    await configSet(key, value);
+    await configSet(key, value, program.opts());
   });
 
 configCmd
   .command('path')
   .description('Show the configuration file path')
   .action(async () => {
-    await configPath();
+    await configPath(program.opts());
   });
 
 // Provider command with subcommands
@@ -161,14 +161,14 @@ providerCmd
   .command('select <provider>')
   .description('Select a provider and fetch model catalog')
   .action(async (provider) => {
-    await providerSelect(provider);
+    await providerSelect(provider, program.opts());
   });
 
 providerCmd
   .command('use <model>')
   .description('Save a model from the current catalog')
   .action(async (model) => {
-    await providerUse(model);
+    await providerUse(model, program.opts());
   });
 
 // Session command with subcommands
@@ -229,12 +229,17 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
   try {
     provider = createProvider(providerName);
   } catch (error) {
+    // A provider that cannot be initialised is a setup error, not a reason to
+    // answer the task with a fake model: the run would report work that was
+    // never done.
     console.error(
-      `warning: could not initialise the ${providerName} provider: ` +
+      `Error: could not initialise the ${providerName} provider: ` +
         `${error instanceof Error ? error.message : String(error)}`
     );
-    console.error('falling back to the fake provider (no real model will be called)');
-    provider = new FakeProvider();
+    console.error(
+      `Set the API key for ${providerName.toUpperCase()}, choose another provider, or use --provider fake to run against the built-in fake model.`
+    );
+    process.exit(2);
   }
 
   // Build limits
@@ -318,9 +323,10 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
  * fail the run: the agent work already happened.
  */
 function persistRun(task: Task, provider: string, model?: string): SessionId {
-  const store = getSessionStore();
-
   try {
+    // Opening the store can fail (an unwritable directory, a file where the
+    // directory should be), so it is part of the guarded section.
+    const store = getSessionStore();
     const sessionId = store.createSession();
     store.saveTask(task, sessionId, provider, model);
 
@@ -356,8 +362,11 @@ async function runTui(options: TuiOptions): Promise<void> {
   });
 }
 
-async function configGet(key: string): Promise<void> {
-  const config = await loadConfig({});
+async function configGet(key: string, options: GlobalOptions): Promise<void> {
+  const config = await loadConfig({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
   const value = (config as unknown as Record<string, unknown>)[key];
   if (value === undefined) {
     console.log(`Config key '${key}' not set`);
@@ -366,8 +375,11 @@ async function configGet(key: string): Promise<void> {
   console.log(value);
 }
 
-async function configSet(key: string, value: string): Promise<void> {
-  const configPath = resolveConfigPath({});
+async function configSet(key: string, value: string, options: GlobalOptions): Promise<void> {
+  const configPath = resolveConfigPath({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
   const existing = await readExistingProviderModel(configPath);
 
   // `provider` and `model` are written together by the atomic config writer
@@ -458,8 +470,11 @@ function coerceConfigValue(
   };
 }
 
-async function configPath(): Promise<void> {
-  const path = resolveConfigPath({});
+async function configPath(options: GlobalOptions): Promise<void> {
+  const path = resolveConfigPath({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
   console.log(path);
 }
 
@@ -471,7 +486,7 @@ async function providerList(): Promise<void> {
   }
 }
 
-async function providerSelect(provider: string): Promise<void> {
+async function providerSelect(provider: string, options: GlobalOptions): Promise<void> {
   const name = provider.toLowerCase();
 
   if (name === 'fake') {
@@ -507,13 +522,19 @@ async function providerSelect(provider: string): Promise<void> {
 
   // Remember the provider so `chad provider use <model>` saves a matching
   // provider/model pair instead of pairing the model with a stale provider.
-  const configPath = resolveConfigPath({});
+  const configPath = resolveConfigPath({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
   await writeConfigValue(configPath, 'provider', name);
   console.log(`\nSelected provider '${name}'. Save a model with: chad provider use <model-id>`);
 }
 
-async function providerUse(model: string): Promise<void> {
-  const configPath = resolveConfigPath({});
+async function providerUse(model: string, options: GlobalOptions): Promise<void> {
+  const configPath = resolveConfigPath({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
   const existing = await readExistingProviderModel(configPath);
   const provider = existing.provider;
 

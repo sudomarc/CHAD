@@ -228,9 +228,52 @@ describe('GoogleProvider message formatting', () => {
         ],
       },
       {
-        role: 'function',
+        role: 'user',
         parts: [{ function_response: { name: 'read', response: { content: 'file contents' } } }],
       },
+    ]);
+  });
+
+  it('groups the results of parallel calls into a single turn', async () => {
+    let requestBody: Record<string, unknown> | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new GoogleProvider({ apiKey: 'test-key' });
+    await provider.request(
+      'gemini-test',
+      [
+        { id: 'm1', role: 'user', content: 'read both files' },
+        {
+          id: 'm2',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            { id: 'call-1', name: 'read', arguments: { path: 'a.txt' } },
+            { id: 'call-2', name: 'read', arguments: { path: 'b.txt' } },
+          ],
+        },
+        { id: 'm3', role: 'tool', content: 'a contents', toolCallId: 'call-1' },
+        { id: 'm4', role: 'tool', content: 'b contents', toolCallId: 'call-2' },
+      ],
+      []
+    );
+
+    const contents = requestBody?.contents as Array<{ role: string; parts: unknown[] }>;
+    expect(contents).toHaveLength(3);
+    // Gemini expects the results of one batch in a single turn, in order.
+    expect(contents[2]?.role).toBe('user');
+    expect(contents[2]?.parts).toEqual([
+      { function_response: { name: 'read', response: { content: 'a contents' } } },
+      { function_response: { name: 'read', response: { content: 'b contents' } } },
     ]);
   });
 });

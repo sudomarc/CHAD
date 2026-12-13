@@ -4,7 +4,7 @@
 
 CHAD nécessite Python 3.11 ou supérieur. Le paquet Debian est architecture indépendante (`Architecture: all`) et utilise l'interpréteur système `/usr/bin/python3`.
 
-Le dépôt APT signé prend en charge **amd64** et **i386**. Le paquet reste indépendant de l'architecture (`Architecture: all`) ; CHAD nécessite Python 3.11+ sur les deux plateformes. Vérifie ton architecture et ta version de Python :
+Le dépôt APT signé publie des index pour **amd64** et **i386** ; les deux référencent le même paquet indépendant de l'architecture (`Architecture: all`). Vérifie ton architecture et ta version de Python :
 
 ```bash
 dpkg --print-architecture

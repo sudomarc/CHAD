@@ -12,7 +12,7 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
-import { parseJsonObject } from './json.js';
+import { parseJsonObjectStrict } from './json.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -144,14 +144,31 @@ export class AnthropicProvider implements Provider {
         }
       } else if (chunk.type === 'content_block_stop') {
         if (currentToolCall && currentToolCallId) {
-          yield {
-            type: 'tool_call',
-            toolCall: {
-              id: currentToolCallId,
-              name: currentToolCall.name ?? '',
-              arguments: parseJsonObject(currentToolCall.argumentsText),
-            },
-          };
+          const name = currentToolCall.name ?? '';
+          const parsed = parseJsonObjectStrict(currentToolCall.argumentsText);
+
+          if (!parsed) {
+            // The arguments are not valid JSON: the call is refused by the
+            // runtime instead of running the tool with empty arguments.
+            yield {
+              type: 'tool_call',
+              toolCall: {
+                id: currentToolCallId,
+                name,
+                arguments: {},
+                error: `Invalid tool arguments for '${name}': the streamed arguments are not valid JSON`,
+              },
+            };
+          } else {
+            yield {
+              type: 'tool_call',
+              toolCall: {
+                id: currentToolCallId,
+                name,
+                arguments: parsed,
+              },
+            };
+          }
           currentToolCall = null;
           currentToolCallId = null;
         }

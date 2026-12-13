@@ -22,3 +22,27 @@ export function parseJsonObject(text: string | undefined | null): Record<string,
     return {};
   }
 }
+
+/**
+ * Parse a JSON object fragment and report malformed input.
+ *
+ * `undefined` means the text is not a JSON object. The caller can then
+ * refuse the tool call instead of running it with empty arguments.
+ */
+export function parseJsonObjectStrict(
+  text: string | undefined | null
+): Record<string, unknown> | undefined {
+  if (!text || !text.trim()) {
+    return {};
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}

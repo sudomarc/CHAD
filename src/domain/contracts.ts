@@ -74,6 +74,12 @@ export interface ToolCall {
   readonly id: ToolCallId;
   readonly name: string;
   readonly arguments: Readonly<Record<string, unknown>>;
+  /**
+   * Set when the call cannot be executed, for example when the streamed
+   * arguments are not valid JSON. The runtime reports the error as the
+   * result of the call instead of running the tool.
+   */
+  readonly error?: string;
 }
 
 export interface ToolResult {

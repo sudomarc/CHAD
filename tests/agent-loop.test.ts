@@ -86,6 +86,97 @@ class ScriptedProvider implements Provider {
   }
 }
 
+/** Provider that streams a tool call with malformed JSON arguments. */
+class MalformedArgumentsProvider implements Provider {
+  readonly name = 'malformed';
+
+  capabilitiesFor() {
+    return {
+      model: 'malformed-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    return { content: 'unused', toolCalls: [], stopReason: 'end_turn', model: 'malformed-model' };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    yield {
+      type: 'tool_call_delta',
+      toolCallId: 'call-1',
+      partial: { name: 'echo' },
+      argumentsDelta: '{"text": ',
+    };
+  }
+}
+
+/** Provider whose stream never produces a chunk. */
+class StalledProvider implements Provider {
+  readonly name = 'stalled';
+
+  capabilitiesFor() {
+    return {
+      model: 'stalled-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    return { content: 'unused', toolCalls: [], stopReason: 'end_turn', model: 'stalled-model' };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    await new Promise(() => {
+      // Never resolves: the provider stalls after the request.
+    });
+  }
+}
+
+/** Provider whose stream fails in the middle of the answer. */
+class FailingStreamProvider implements Provider {
+  readonly name = 'failing-stream';
+
+  capabilitiesFor() {
+    return {
+      model: 'failing-stream-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    return {
+      content: 'unused',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'failing-stream-model',
+    };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    yield { type: 'content', text: 'partial answer' };
+    throw new Error('the connection was closed');
+  }
+}
+
 function response(content: string, toolCalls: ModelResponse['toolCalls'] = []): ModelResponse {
   return {
     content,
@@ -364,6 +455,87 @@ describe('AgentLoop message history', () => {
 });
 
 describe('AgentLoop tool events', () => {
+  it('refuses a tool call whose streamed arguments are not valid JSON', async () => {
+    const events: RuntimeEvent[] = [];
+    const task = new Task('task-malformed', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new MalformedArgumentsProvider(),
+      registry: createRegistry(),
+      model: 'malformed-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    // The call is reported as failed instead of running with empty arguments.
+    const completed = events.find((event) => event.type === 'tool_completed');
+    expect(completed).toMatchObject({
+      type: 'tool_completed',
+      payload: { tool: 'echo', ok: false },
+    });
+    expect(task.results[0]?.error).toMatch(/not valid JSON/);
+  });
+
+  it('reports an error of the provider stream instead of a completed task', async () => {
+    const events: RuntimeEvent[] = [];
+    const task = new Task('task-stream-error', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new FailingStreamProvider(),
+      registry: createRegistry(),
+      model: 'failing-stream-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('failed');
+    const failure = events.find((event) => event.type === 'task_failed');
+    expect(failure).toBeDefined();
+    expect(JSON.stringify(failure)).toContain('the connection was closed');
+  });
+
+  it('stops waiting for a provider that stalls once the task is cancelled', async () => {
+    const task = new Task('task-stalled', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new StalledProvider(),
+      registry: createRegistry(),
+      model: 'stalled-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+    });
+
+    const running = loop.run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    loop.cancel();
+
+    const report = await running;
+    expect(report.outcome).toBe('cancelled');
+  });
+
   it('ends every run with exactly one terminal event', async () => {
     const events: RuntimeEvent[] = [];
     const provider = new ScriptedProvider([response('hello')]);

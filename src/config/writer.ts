@@ -7,8 +7,23 @@ import { dirname, resolve } from 'node:path';
 import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
+import { setTomlTableKeys } from './toml.js';
 
 const _CONFIG_FILENAME = 'chad.toml';
+
+/**
+ * Render a key/value pair in TOML.
+ *
+ * The TOML library does the quoting, so a value with a special character is
+ * written correctly.
+ */
+function renderTomlValue(key: string, value: string | number | boolean): string {
+  const rendered = stringify({ [key]: value })
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .join('\n');
+  return rendered;
+}
 
 /**
  * Whether an error means "the file does not exist".
@@ -80,9 +95,6 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
     throw new Error('Invalid config: [chad] must be a TOML table');
   }
 
-  // Check if [chad] section exists in original content
-  const hasChadSection = /^\s*\[chad\]\s*(?:#.*)?$/m.test(existingContent);
-
   // Prepare new [chad] section
   const chadSection = {
     ...((existingData.chad as Record<string, unknown>) || {}),
@@ -93,64 +105,14 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   // Validate the new config
   ConfigSchema.parse(chadSection);
 
-  // Build new content
-  let newContent: string;
-  if (!hasChadSection) {
-    // No existing [chad] section, append it
-    newContent = existingContent;
-    if (newContent && !newContent.endsWith('\n')) {
-      newContent += '\n';
-    }
-    if (newContent && !newContent.endsWith('\n\n')) {
-      newContent += '\n';
-    }
-    newContent += '[chad]\n';
-    newContent += stringify(chadSection);
-    newContent += '\n';
-  } else {
-    // Replace existing [chad] section
-    const lines = existingContent.split('\n');
-    const tableStart = lines.findIndex((line) => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
-    if (tableStart === -1) {
-      throw new Error('Could not find [chad] section in config');
-    }
-
-    // Find end of [chad] section
-    let tableEnd = lines.length;
-    for (let i = tableStart + 1; i < lines.length; i++) {
-      const line = lines[i]!;
-      if (/^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
-        tableEnd = i;
-        break;
-      }
-    }
-
-    // Preserve non-provider/model settings from existing section
-    const preserved: Record<string, unknown> = {};
-    const existingChad = (existingData.chad as Record<string, unknown>) || {};
-    for (const [key, value] of Object.entries(existingChad)) {
-      if (key !== 'provider' && key !== 'model') {
-        preserved[key] = value;
-      }
-    }
-
-    // provider and model are validated non-empty strings at function start
-    const newChad: Record<string, string | number | boolean> = { ...preserved } as Record<
-      string,
-      string | number | boolean
-    >;
-    newChad.provider = provider;
-    newChad.model = model;
-    const newChadLines = stringify(newChad)
-      .split('\n')
-      .filter((l) => l.trim() !== '');
-
-    const newLines = [...lines.slice(0, tableStart + 1), ...newChadLines, ...lines.slice(tableEnd)];
-    newContent = newLines.join('\n');
-    if (existingContent.endsWith('\n')) {
-      newContent += '\n';
-    }
-  }
+  // Only the provider and the model are written: the other settings keep
+  // their place in the file, and a nested table keeps its own header.
+  const newContent = setTomlTableKeys(
+    existingContent,
+    'chad',
+    { provider, model },
+    renderTomlValue
+  );
 
   // Atomic write
   const tempPath = `${configPath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
@@ -198,51 +160,16 @@ export async function writeConfigValue(
     throw new Error('Invalid config: [chad] must be a TOML table');
   }
 
-  const chadSection: Record<string, string | number | boolean> = {
-    ...((existingData.chad as Record<string, string | number | boolean>) || {}),
-    [key]: value,
-  };
-
-  const hasChadSection = /^\s*\[chad\]\s*(?:#.*)?$/m.test(existingContent);
-
-  let newContent: string;
-  if (!hasChadSection) {
-    newContent = existingContent;
-    if (newContent && !newContent.endsWith('\n')) {
-      newContent += '\n';
-    }
-    if (newContent && !newContent.endsWith('\n\n')) {
-      newContent += '\n';
-    }
-    newContent += '[chad]\n';
-    newContent += stringify(chadSection);
-    newContent += '\n';
-  } else {
-    const lines = existingContent.split('\n');
-    const tableStart = lines.findIndex((line) => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
-    if (tableStart === -1) {
-      throw new Error('Could not find [chad] section in config');
-    }
-
-    let tableEnd = lines.length;
-    for (let i = tableStart + 1; i < lines.length; i++) {
-      const line = lines[i]!;
-      if (/^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
-        tableEnd = i;
-        break;
-      }
-    }
-
-    const newChadLines = stringify(chadSection)
-      .split('\n')
-      .filter((line) => line.trim() !== '');
-
-    const newLines = [...lines.slice(0, tableStart + 1), ...newChadLines, ...lines.slice(tableEnd)];
-    newContent = newLines.join('\n');
-    if (existingContent.endsWith('\n')) {
-      newContent += '\n';
-    }
+  // The value must satisfy the schema of its key: an invalid setting is
+  // reported instead of being written to the file.
+  const keySchema = ConfigSchema.shape[key as keyof typeof ConfigSchema.shape];
+  if (keySchema) {
+    keySchema.parse(value);
   }
+
+  // Only the requested key is written: the other settings keep their place
+  // in the file, and a nested table keeps its own header.
+  const newContent = setTomlTableKeys(existingContent, 'chad', { [key]: value }, renderTomlValue);
 
   const tempPath = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
   await mkdir(dirname(target), { recursive: true });

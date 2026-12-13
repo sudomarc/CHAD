@@ -81,6 +81,37 @@ describe('OpenAIProvider streaming', () => {
       provider.request('gpt-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
     ).rejects.toThrow(/401/);
   });
+
+  it('refuses a tool call whose arguments are not valid JSON', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '',
+                  tool_calls: [{ id: 'call-1', function: { name: 'read', arguments: '{"path":' } }],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OpenAIProvider({ apiKey: 'test-key' });
+    const response = await provider.request(
+      'gpt-test',
+      [{ id: 'm1', role: 'user', content: 'hi' }],
+      []
+    );
+
+    expect(response.toolCalls).toHaveLength(1);
+    expect(response.toolCalls[0]?.error).toMatch(/not valid JSON/);
+  });
 });
 
 describe('AnthropicProvider streaming', () => {
@@ -111,6 +142,29 @@ describe('AnthropicProvider streaming', () => {
 
     const usage = chunks.find((chunk) => chunk.type === 'usage');
     expect(usage).toMatchObject({ usage: { inputTokens: 11, outputTokens: 5 } });
+  });
+
+  it('refuses a tool call whose streamed arguments are not valid JSON', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'data: {"type":"content_block_start","content_block":{"type":"tool_use","id":"tool-1","name":"read"}}',
+        'data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\\"path\\":"}}',
+        'data: {"type":"content_block_stop"}',
+      ])
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new AnthropicProvider({ apiKey: 'test-key' });
+    const chunks = await collect(
+      provider.streamRequest('claude-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
+    );
+
+    const toolCall = chunks.find((chunk) => chunk.type === 'tool_call');
+    expect(toolCall).toBeDefined();
+    if (toolCall?.type === 'tool_call') {
+      expect(toolCall.toolCall.error).toMatch(/not valid JSON/);
+      expect(toolCall.toolCall.arguments).toEqual({});
+    }
   });
 });
 

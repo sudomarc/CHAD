@@ -23,8 +23,8 @@ import type {
   RuntimeEventType,
 } from '../domain/events.js';
 import { EventBus } from '../domain/events.js';
-import { parseJsonObject } from '../gateway/adapters/json.js';
-import type { ModelResponse, Provider } from '../gateway/contracts.js';
+import { parseJsonObjectStrict } from '../gateway/adapters/json.js';
+import type { ModelResponse, Provider, StreamChunk } from '../gateway/contracts.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
 import type { ToolRegistry } from './tools/base.js';
 
@@ -262,6 +262,12 @@ export class AgentLoop implements EventEmitter {
           content: response.content,
         };
         this.task.messages.push(assistantMessage);
+
+        if (this.cancelled) {
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
         this.task.transition('completed');
         return this.finish('completed');
       }
@@ -299,6 +305,29 @@ export class AgentLoop implements EventEmitter {
           toolCallId: toolCall.id,
           arguments: toolCall.arguments,
         });
+
+        if (toolCall.error) {
+          // The call cannot be executed: report the error as its result.
+          this.task.results.push({
+            toolCallId: toolCall.id,
+            name: toolCall.name,
+            error: toolCall.error,
+          });
+          this.task.messages.push({
+            id: newMessageId(),
+            role: 'tool',
+            content: toolCall.error,
+            toolCallId: toolCall.id,
+          });
+          await this.emitEvent('tool_completed', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            ok: false,
+            error: toolCall.error,
+            durationMs: 0,
+          });
+          continue;
+        }
 
         const tool = this.registry.get(toolCall.name);
         if (!tool) {
@@ -482,7 +511,19 @@ export class AgentLoop implements EventEmitter {
     let usage: { inputTokens: number; outputTokens: number } | undefined;
     const pending = new Map<string, PendingToolCall>();
 
-    for await (const chunk of streamRequest.call(this.provider, this.model, messages, tools)) {
+    // The provider stream is consumed through an explicit iterator so a
+    // stalled provider can be abandoned when the task is cancelled.
+    const iterator = streamRequest
+      .call(this.provider, this.model, messages, tools)
+      [Symbol.asyncIterator]();
+
+    while (true) {
+      const next = await this.nextChunk(iterator);
+      if (!next) {
+        break;
+      }
+      const chunk = next;
+
       switch (chunk.type) {
         case 'content':
           content += chunk.text;
@@ -525,7 +566,22 @@ export class AgentLoop implements EventEmitter {
     }
 
     const toolCalls = Array.from(pending.values()).map((call) => {
-      const parsed = call.rawArguments ? parseJsonObject(call.rawArguments) : {};
+      if (!call.rawArguments) {
+        return { id: call.id, name: call.name, arguments: call.arguments };
+      }
+
+      const parsed = parseJsonObjectStrict(call.rawArguments);
+      if (!parsed) {
+        // The streamed arguments are not valid JSON: the call is refused
+        // instead of being executed with empty arguments.
+        return {
+          id: call.id,
+          name: call.name,
+          arguments: {},
+          error: `Invalid tool arguments for '${call.name}': the streamed arguments are not valid JSON`,
+        };
+      }
+
       return {
         id: call.id,
         name: call.name,
@@ -541,6 +597,54 @@ export class AgentLoop implements EventEmitter {
       stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
       model: this.model,
     };
+  }
+
+  /**
+   * Read the next chunk of the provider stream.
+   *
+   * The read is raced against the cancellation signal: a provider that sends
+   * its headers and then stalls must not keep the task running. An error of
+   * the provider is reported, never swallowed.
+   */
+  private async nextChunk(iterator: AsyncIterator<StreamChunk>): Promise<StreamChunk | undefined> {
+    if (this.cancelled) {
+      return undefined;
+    }
+
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<undefined>((resolve) => {
+      onAbort = () => resolve(undefined);
+      if (this.abortController.signal.aborted) {
+        onAbort();
+        return;
+      }
+      this.abortController.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    // The rejection is handled here, so a stream that fails after the task
+    // was cancelled does not become an unhandled rejection.
+    const nextPromise = iterator.next().then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error })
+    );
+
+    try {
+      const outcome = await Promise.race([nextPromise, abortPromise]);
+      if (!outcome) {
+        return undefined;
+      }
+      if ('error' in outcome) {
+        throw outcome.error;
+      }
+      if (outcome.result.done) {
+        return undefined;
+      }
+      return outcome.result.value;
+    } finally {
+      if (onAbort) {
+        this.abortController.signal.removeEventListener('abort', onAbort);
+      }
+    }
   }
 
   private checkLimits(): string | null {

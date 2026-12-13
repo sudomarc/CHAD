@@ -36,7 +36,13 @@ export interface ResolvedConfig {
 // File Discovery
 // ============================================================================
 
-async function findConfigFile(startDir: string): Promise<string | null> {
+/**
+ * Find the configuration file of a directory tree.
+ *
+ * The search walks up from the given directory, so a command started in a
+ * subdirectory finds the configuration of the project it belongs to.
+ */
+export async function findConfigFile(startDir: string): Promise<string | null> {
   let currentDir = resolve(startDir);
   const rootDir = resolve('/');
 
@@ -140,14 +146,26 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Resol
 // Config Path Resolution (for saving)
 // ============================================================================
 
-export function resolveConfigPath(options: LoadConfigOptions = {}): string {
+/**
+ * Resolve the path of the configuration file to write.
+ *
+ * An explicit path always wins. Without one, the configuration of the
+ * project is used: the search walks up from the workspace root, so a
+ * command started in a subdirectory writes to the same file it reads.
+ */
+export async function resolveConfigPath(options: LoadConfigOptions = {}): Promise<string> {
   const workspaceRoot = resolve(options.workspaceRoot ?? process.cwd());
 
   if (options.configPath) {
     return resolve(options.configPath);
   }
 
-  // Find existing or use workspace root
+  const discovered = await findConfigFile(workspaceRoot);
+  if (discovered) {
+    return discovered;
+  }
+
+  // No configuration yet: create it in the workspace root.
   return resolve(workspaceRoot, CONFIG_FILENAME);
 }
 

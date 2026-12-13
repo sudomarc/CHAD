@@ -96,9 +96,9 @@ program
   .argument('<task>', 'Task description for the agent')
   .option('--provider <provider>', 'Model provider (overrides config)')
   .option('--model <model>', 'Model identifier (overrides config)')
-  .option('--max-iterations <n>', 'Maximum iterations', String(DEFAULT_LOOP_LIMITS.maxIterations))
-  .option('--max-requests <n>', 'Maximum model requests', String(DEFAULT_LOOP_LIMITS.maxRequests))
-  .option('--max-tool-calls <n>', 'Maximum tool calls', String(DEFAULT_LOOP_LIMITS.maxToolCalls))
+  .option('--max-iterations <n>', 'Maximum iterations (overrides config)')
+  .option('--max-requests <n>', 'Maximum model requests (overrides config)')
+  .option('--max-tool-calls <n>', 'Maximum tool calls (overrides config)')
   .action(async (task: string, options) => {
     try {
       await runTask(task, { ...program.opts(), ...options });
@@ -206,6 +206,26 @@ program.parseAsync(process.argv).catch((error: unknown) => {
 // Command Implementations
 // ============================================================================
 
+/**
+ * Parse a limit given on the command line.
+ *
+ * `undefined` means the option was not given, so the value of the
+ * configuration file is used. A value that is not a positive number is
+ * reported: it is almost always a typo, and silently ignoring it would run
+ * the task with a different limit than the one the user asked for.
+ */
+function parseLimit(value: string | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid limit '${value}': expected a positive integer`);
+  }
+  return parsed;
+}
+
 async function runTask(taskDescription: string, options: RunOptions): Promise<void> {
   const config = await loadConfig({
     workspaceRoot: options.workspace,
@@ -242,13 +262,12 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
     process.exit(2);
   }
 
-  // Build limits
+  // Build limits. A value given on the command line wins over the value in
+  // the configuration file, which wins over the built-in default.
   const limits = {
-    maxIterations:
-      Number.parseInt(options.maxIterations ?? '', 10) || DEFAULT_LOOP_LIMITS.maxIterations,
-    maxRequests: Number.parseInt(options.maxRequests ?? '', 10) || DEFAULT_LOOP_LIMITS.maxRequests,
-    maxToolCalls:
-      Number.parseInt(options.maxToolCalls ?? '', 10) || DEFAULT_LOOP_LIMITS.maxToolCalls,
+    maxIterations: parseLimit(options.maxIterations) ?? config.maxIterations,
+    maxRequests: parseLimit(options.maxRequests) ?? config.maxRequests,
+    maxToolCalls: parseLimit(options.maxToolCalls) ?? config.maxToolCalls,
     maxWallClockSeconds: DEFAULT_LOOP_LIMITS.maxWallClockSeconds,
     maxOutputBytes: DEFAULT_LOOP_LIMITS.maxOutputBytes,
   };
@@ -376,7 +395,7 @@ async function configGet(key: string, options: GlobalOptions): Promise<void> {
 }
 
 async function configSet(key: string, value: string, options: GlobalOptions): Promise<void> {
-  const configPath = resolveConfigPath({
+  const configPath = await resolveConfigPath({
     workspaceRoot: options.workspace,
     configPath: options.config,
   });
@@ -471,7 +490,7 @@ function coerceConfigValue(
 }
 
 async function configPath(options: GlobalOptions): Promise<void> {
-  const path = resolveConfigPath({
+  const path = await resolveConfigPath({
     workspaceRoot: options.workspace,
     configPath: options.config,
   });
@@ -522,7 +541,7 @@ async function providerSelect(provider: string, options: GlobalOptions): Promise
 
   // Remember the provider so `chad provider use <model>` saves a matching
   // provider/model pair instead of pairing the model with a stale provider.
-  const configPath = resolveConfigPath({
+  const configPath = await resolveConfigPath({
     workspaceRoot: options.workspace,
     configPath: options.config,
   });
@@ -531,7 +550,7 @@ async function providerSelect(provider: string, options: GlobalOptions): Promise
 }
 
 async function providerUse(model: string, options: GlobalOptions): Promise<void> {
-  const configPath = resolveConfigPath({
+  const configPath = await resolveConfigPath({
     workspaceRoot: options.workspace,
     configPath: options.config,
   });

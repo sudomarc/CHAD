@@ -12,6 +12,7 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
+import { parseJsonObjectStrict } from './json.js';
 
 export abstract class OpenAICompatibleProvider implements Provider {
   abstract readonly name: string;
@@ -288,19 +289,23 @@ export abstract class OpenAICompatibleProvider implements Provider {
 
     if (message.tool_calls) {
       for (const tc of message.tool_calls) {
-        try {
-          toolCalls.push({
-            id: tc.id,
-            name: tc.function.name,
-            arguments: JSON.parse(tc.function.arguments),
-          });
-        } catch {
+        const parsed = parseJsonObjectStrict(tc.function.arguments);
+        if (!parsed) {
+          // The arguments are not valid JSON: the call is refused by the
+          // runtime instead of running the tool with empty arguments.
           toolCalls.push({
             id: tc.id,
             name: tc.function.name,
             arguments: {},
+            error: `Invalid tool arguments for '${tc.function.name}': the arguments are not valid JSON`,
           });
+          continue;
         }
+        toolCalls.push({
+          id: tc.id,
+          name: tc.function.name,
+          arguments: parsed,
+        });
       }
     }
 

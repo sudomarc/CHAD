@@ -10,10 +10,12 @@ import type { ShellTool } from './shell.js';
 /**
  * Git configuration that disables command-executing features.
  *
- * `core.fsmonitor` runs a program during `git status` and `diff.external` /
- * textconv run a program during `git diff`. The read-only tools are allowed
- * without a prompt, so those features are switched off: a repository
- * configuration must not be able to execute code through a read-only tool.
+ * `core.fsmonitor` runs a program during `git status`, `diff.external` and
+ * the textconv filters run a program during `git diff`, and
+ * `log.showSignature` starts a signature checker during `git log`. The
+ * read-only tools are allowed without a prompt, so those features are
+ * switched off: a repository configuration must not be able to execute code
+ * through a read-only tool.
  */
 const SAFE_GIT_CONFIG = [
   '-c',
@@ -24,6 +26,8 @@ const SAFE_GIT_CONFIG = [
   'diff.external=',
   '-c',
   'diff.noprefix=false',
+  '-c',
+  'log.showSignature=false',
 ];
 
 // ============================================================================

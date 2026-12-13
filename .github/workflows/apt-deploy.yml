@@ -98,18 +98,21 @@ jobs:
           test -s "public/downloads/chad_${VERSION}_all.deb"
           if [ "$APT_ENABLED" = "true" ]; then
             APT_DIR="public/apt"
-            INDEX="$APT_DIR/dists/stable/main/binary-amd64/Packages"
             PACKAGE="chad_${VERSION}_all.deb"
             test -s "$APT_DIR/KEY.asc"
             test -s "$APT_DIR/dists/stable/InRelease"
             test -s "$APT_DIR/dists/stable/Release.gpg"
-            test -s "$INDEX"
-            test -s "$INDEX.gz"
             test -s "$APT_DIR/pool/main/c/chad/$PACKAGE"
-            grep -Fqx "Package: chad" "$INDEX"
-            grep -Fqx "Version: $VERSION" "$INDEX"
-            grep -Fqx "Architecture: all" "$INDEX"
-            grep -Fqx "Filename: pool/main/c/chad/$PACKAGE" "$INDEX"
+            grep -Fqx "Architectures: amd64 i386" "$APT_DIR/dists/stable/Release"
+            for ARCH in amd64 i386; do
+              INDEX="$APT_DIR/dists/stable/main/binary-$ARCH/Packages"
+              test -s "$INDEX"
+              test -s "$INDEX.gz"
+              grep -Fqx "Package: chad" "$INDEX"
+              grep -Fqx "Version: $VERSION" "$INDEX"
+              grep -Fqx "Architecture: all" "$INDEX"
+              grep -Fqx "Filename: pool/main/c/chad/$PACKAGE" "$INDEX"
+            done
           fi
 
       - name: Upload Pages artifact

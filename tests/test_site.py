@@ -40,13 +40,15 @@ class SiteRenderTests(unittest.TestCase):
             self.assertNotIn("__CHAD_VERSION__", html)
             self.assertNotIn("__APT_ENABLED__", html)
 
-            # Signed APT is preferred on amd64 only when a candidate exists;
+            # Signed APT supports amd64 and i386 when a candidate exists;
             # the direct .deb remains visible as a fallback.
             self.assertLess(html.index('id="apt-card"'), html.index('id="deb-card"'))
             self.assertIn("dpkg --print-architecture", html)
             self.assertIn("apt-cache policy chad", html)
             self.assertIn("Candidate", html)
             self.assertIn("Architecture: all", html)
+            self.assertIn("amd64 et i386", html)
+            self.assertIn("arch=amd64,i386", html)
             self.assertIn("Unable to locate package chad", html)
             self.assertIn("sudo apt install chad", html)
             self.assertIn("sudo apt update && sudo apt upgrade chad", html)

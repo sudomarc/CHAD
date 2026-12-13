@@ -377,4 +377,18 @@ describe('TuiApp provider selection', () => {
     const frame = await waitForFrame(lastFrame, (value) => value.includes('Provider set to'));
     expect(frame).not.toContain('API key for anthropic');
   });
+
+  it('asks for the key when a turn starts with a provider that has none', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp workspaceRoot={process.cwd()} providerName="anthropic" model="claude-test" />
+    );
+
+    await waitForMount();
+    stdin.write('summarise the project');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('API key for anthropic'));
+    expect(frame).toContain('Enter it to run the task');
+  });
 });

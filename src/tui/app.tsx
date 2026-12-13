@@ -156,6 +156,15 @@ export function TuiApp({
         return;
       }
 
+      // A provider without a credential asks for its key instead of failing
+      // the turn: the user can answer the prompt and send the task again.
+      if (!createProvider && providerNeedsApiKey(provider) && !(await hasApiKey(provider))) {
+        store.addError(`No API key for provider '${provider}'. Enter it to run the task.`);
+        setApiKeyProvider(provider);
+        refresh();
+        return;
+      }
+
       let runtimeProvider: Provider;
       try {
         runtimeProvider = await resolveProvider(provider);
@@ -221,7 +230,16 @@ export function TuiApp({
         refresh();
       }
     },
-    [effectiveModel, provider, refresh, registry, resolveProvider, standalone, workspaceRoot]
+    [
+      createProvider,
+      effectiveModel,
+      provider,
+      refresh,
+      registry,
+      resolveProvider,
+      standalone,
+      workspaceRoot,
+    ]
   );
 
   // ==========================================================================

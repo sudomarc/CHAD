@@ -67,7 +67,7 @@ function buildSystemPromptWithBudget(
   task: string,
   instructions: readonly InstructionFile[],
   workspaceRoot: string,
-  budget: ContextBudget
+  _budget: ContextBudget
 ): string {
   let prompt = `You are CHAD, a local-first coding agent. Solve the user's task using the available tools, then state your final answer.\nTask: ${task}`;
 
@@ -96,7 +96,7 @@ export interface CompactionResult {
 
 export async function compactContext(
   messages: readonly { role: string; content: string }[],
-  budget: ContextBudget
+  _budget: ContextBudget
 ): Promise<CompactionResult> {
   // Placeholder for future implementation
   // Would use a model to summarize older messages

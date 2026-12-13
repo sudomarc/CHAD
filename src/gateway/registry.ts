@@ -2,22 +2,21 @@
  * Provider registry implementation.
  */
 
-import type {
-  Provider,
-  ProviderFactory,
-  ProviderConfig,
-  ProviderName,
-  ModelName,
-  ProviderRegistry,
-  ProviderCapabilities,
-} from './contracts.js';
-import type { ModelResponse, ToolSchema, StreamChunk } from './contracts.js';
-import type { Message, ToolCall } from '../domain/contracts.js';
+import type { Message } from '../domain/contracts.js';
 import { AnthropicProvider } from './adapters/anthropic.js';
-import { OpenAIProvider } from './adapters/openai.js';
 import { GoogleProvider } from './adapters/google.js';
-import { NvidiaNIMProvider } from './adapters/nvidia.js';
 import { LapisLLMProvider } from './adapters/lapisllm.js';
+import { NvidiaNIMProvider } from './adapters/nvidia.js';
+import { OpenAIProvider } from './adapters/openai.js';
+import type {
+  ModelName,
+  Provider,
+  ProviderCapabilities,
+  ProviderFactory,
+  ProviderName,
+  ProviderRegistry,
+} from './contracts.js';
+import type { ModelResponse, StreamChunk, ToolSchema } from './contracts.js';
 
 // ============================================================================
 // Fake Provider (for testing)
@@ -27,7 +26,11 @@ export class FakeProvider implements Provider {
   readonly name = 'fake' as ProviderName;
   private responses: ModelResponse[] = [];
   private error?: Error;
-  public calls: Array<{ model: ModelName; messages: readonly Message[]; tools: readonly ToolSchema[] }> = [];
+  public calls: Array<{
+    model: ModelName;
+    messages: readonly Message[];
+    tools: readonly ToolSchema[];
+  }> = [];
 
   constructor(responses: ModelResponse[] = [], error?: Error) {
     this.responses = [...responses];
@@ -47,7 +50,11 @@ export class FakeProvider implements Provider {
     };
   }
 
-  async request(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse> {
+  async request(
+    model: ModelName,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
     this.calls.push({ model, messages, tools });
     if (this.error) throw this.error;
     if (this.responses.length > 0) {
@@ -73,17 +80,38 @@ export class ProviderRegistryImpl implements ProviderRegistry {
     this.factories.set(name, factory);
   }
 
+  /**
+   * Look up a provider without configuration.
+   *
+   * Providers that require credentials cannot be built here, so this lookup
+   * returns `undefined` for them instead of throwing: it answers "is this
+   * provider available?", not "build this provider". Use `has` to test
+   * registration without instantiating anything.
+   */
   get(name: ProviderName): Provider | undefined {
     const factory = this.factories.get(name);
     if (!factory) return undefined;
-    return factory({});
+    try {
+      return factory({});
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether a provider is registered, without instantiating it. */
+  has(name: ProviderName): boolean {
+    return this.factories.has(name);
   }
 
   list(): readonly ProviderName[] {
     return Array.from(this.factories.keys());
   }
 
-  createFromConfig(config: { provider: ProviderName; model?: ModelName; apiKey?: string }): Provider {
+  createFromConfig(config: {
+    provider: ProviderName;
+    model?: ModelName;
+    apiKey?: string;
+  }): Provider {
     const factory = this.factories.get(config.provider);
     if (!factory) {
       throw new Error(`Unknown provider: ${config.provider}`);
@@ -132,9 +160,17 @@ export abstract class BaseProvider implements Provider {
 
   abstract capabilitiesFor(model: ModelName): ProviderCapabilities;
 
-  abstract request(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse>;
+  abstract request(
+    model: ModelName,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse>;
 
-  async *streamRequest(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk> {
+  async *streamRequest(
+    model: ModelName,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
     // Default implementation: non-streaming fallback
     const response = await this.request(model, messages, tools);
     if (response.content) {
@@ -149,14 +185,17 @@ export abstract class BaseProvider implements Provider {
   }
 
   protected formatMessages(messages: readonly Message[]): Array<{ role: string; content: string }> {
-    return messages.map(m => ({
+    return messages.map((m) => ({
       role: m.role,
       content: m.content,
     }));
   }
 
-  protected formatTools(tools: readonly ToolSchema[]): Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }> {
-    return tools.map(t => ({
+  protected formatTools(tools: readonly ToolSchema[]): Array<{
+    type: 'function';
+    function: { name: string; description: string; parameters: Record<string, unknown> };
+  }> {
+    return tools.map((t) => ({
       type: 'function',
       function: {
         name: t.name,

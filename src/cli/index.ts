@@ -4,14 +4,76 @@
 
 import { Command } from 'commander';
 import { loadConfig, resolveConfigPath } from '../config/index.js';
-import { createDefaultToolRegistry } from '../runtime/tools/index.js';
-import { DefaultDenyPolicy } from '../runtime/permissions/policy.js';
-import { DEFAULT_SANDBOX_POLICY } from '../runtime/permissions/sandbox.js';
-import { AgentLoop, DEFAULT_LOOP_LIMITS } from '../runtime/loop.js';
-import { getProviderRegistry, FakeProvider } from '../gateway/registry.js';
-import { getSessionStore } from '../runtime/sessions/store.js';
+import { ConfigSchema } from '../config/schema.js';
+import { readConfigFile, saveProviderModel, writeConfigValue } from '../config/writer.js';
 import { Task } from '../domain/contracts.js';
+import type { SessionId } from '../domain/contracts.js';
+import { SUPPORTED_CATALOG_PROVIDERS, fetchProviderCatalog } from '../gateway/catalog.js';
+import type { CatalogProviderName } from '../gateway/catalog.js';
+import type { Provider } from '../gateway/contracts.js';
+import { FakeProvider, getProviderRegistry } from '../gateway/registry.js';
+import { AgentLoop, DEFAULT_LOOP_LIMITS } from '../runtime/loop.js';
+import { ReadOnlyPolicy } from '../runtime/permissions/policy.js';
+import { DEFAULT_SANDBOX_POLICY } from '../runtime/permissions/sandbox.js';
+import { getSessionStore } from '../runtime/sessions/store.js';
+import { createDefaultToolRegistry } from '../runtime/tools/index.js';
 import { __version__ } from './version.js';
+
+// ============================================================================
+// Command option types
+// ============================================================================
+
+interface GlobalOptions {
+  workspace?: string;
+  config?: string;
+  verbose?: boolean;
+}
+
+interface RunOptions extends GlobalOptions {
+  provider?: string;
+  model?: string;
+  maxIterations?: string;
+  maxRequests?: string;
+  maxToolCalls?: string;
+}
+
+interface TuiOptions extends GlobalOptions {
+  provider?: string;
+  model?: string;
+  standalone?: boolean;
+}
+
+/**
+ * Build a provider from its name. API keys are read from the environment and
+ * never from the configuration file or the command line.
+ */
+function createProvider(providerName: string): Provider {
+  if (providerName === 'fake') {
+    return new FakeProvider();
+  }
+
+  const apiKey = process.env[`${providerName.toUpperCase()}_API_KEY`];
+  return getProviderRegistry().createFromConfig({ provider: providerName, apiKey });
+}
+
+/** Render the FREE / PAID / UNKNOWN price classification. */
+function priceLabel(status: 'free' | 'paid' | 'unknown'): string {
+  switch (status) {
+    case 'free':
+      return 'FREE';
+    case 'paid':
+      return 'PAID';
+    default:
+      return 'UNKNOWN';
+  }
+}
+
+/** Render whether a model is known to support tool calls. */
+function describeToolSupport(toolCall: boolean | null): string {
+  if (toolCall === true) return 'yes';
+  if (toolCall === false) return 'no';
+  return 'unknown';
+}
 
 const program = new Command();
 
@@ -19,7 +81,11 @@ program
   .name('chad')
   .description('CHAD — local-first general-purpose coding agent')
   .version(__version__)
-  .option('--workspace <path>', 'Workspace directory (defaults to current directory)', process.cwd())
+  .option(
+    '--workspace <path>',
+    'Workspace directory (defaults to current directory)',
+    process.cwd()
+  )
   .option('--config <path>', 'Explicit path to chad.toml configuration file')
   .option('-v, --verbose', 'Debug-level logging')
   .helpOption('-h, --help', 'Display help for command');
@@ -35,7 +101,7 @@ program
   .option('--max-tool-calls <n>', 'Maximum tool calls', String(DEFAULT_LOOP_LIMITS.maxToolCalls))
   .action(async (task: string, options) => {
     try {
-      await runTask(task, options);
+      await runTask(task, { ...program.opts(), ...options });
     } catch (error) {
       console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
@@ -45,10 +111,12 @@ program
 program
   .command('tui')
   .description('Launch the terminal user interface')
+  .option('--provider <provider>', 'Model provider (overrides config)')
+  .option('--model <model>', 'Model identifier (overrides config)')
   .option('--standalone', 'Run shell without runtime (for testing)')
   .action(async (options) => {
     try {
-      await runTui(options);
+      await runTui({ ...program.opts(), ...options });
     } catch (error) {
       console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
@@ -56,9 +124,7 @@ program
   });
 
 // Config command with subcommands
-const configCmd = program
-  .command('config')
-  .description('Manage configuration');
+const configCmd = program.command('config').description('Manage configuration');
 
 configCmd
   .command('get <key>')
@@ -82,9 +148,7 @@ configCmd
   });
 
 // Provider command with subcommands
-const providerCmd = program
-  .command('provider')
-  .description('Manage model providers');
+const providerCmd = program.command('provider').description('Manage model providers');
 
 providerCmd
   .command('list')
@@ -108,9 +172,7 @@ providerCmd
   });
 
 // Session command with subcommands
-const sessionCmd = program
-  .command('session')
-  .description('Manage sessions');
+const sessionCmd = program.command('session').description('Manage sessions');
 
 sessionCmd
   .command('list')
@@ -128,18 +190,23 @@ sessionCmd
 
 sessionCmd
   .command('delete <id>')
-  .description('Delete a session')
-  .action(async (id) => {
-    await sessionDelete(id);
+  .description('Delete a session and its tasks')
+  .option('--yes', 'Confirm the deletion')
+  .action(async (id, options) => {
+    await sessionDelete(id, options?.yes === true);
   });
 
-program.parseAsync(process.argv).catch(() => {});
+program.parseAsync(process.argv).catch((error: unknown) => {
+  // A rejected command must not disappear silently: report it and fail.
+  console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+});
 
 // ============================================================================
 // Command Implementations
 // ============================================================================
 
-async function runTask(taskDescription: string, options: any): Promise<void> {
+async function runTask(taskDescription: string, options: RunOptions): Promise<void> {
   const config = await loadConfig({
     workspaceRoot: options.workspace,
     configPath: options.config,
@@ -150,19 +217,33 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
 
   // Build provider
   const providerName = options.provider ?? config.provider ?? 'fake';
-  let provider;
-  if (providerName === 'fake') {
+  const model = options.model ?? config.model;
+  if (!model && providerName !== 'fake') {
+    console.error(
+      `Error: no model configured for provider '${providerName}'. Set it with \`chad config set model <id>\` or pass --model.`
+    );
+    process.exit(2);
+  }
+
+  let provider: Provider;
+  try {
+    provider = createProvider(providerName);
+  } catch (error) {
+    console.error(
+      `warning: could not initialise the ${providerName} provider: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    console.error('falling back to the fake provider (no real model will be called)');
     provider = new FakeProvider();
-  } else {
-    const registry = getProviderRegistry();
-    provider = registry.createFromConfig({ provider: providerName as any, apiKey: process.env[`${providerName.toUpperCase()}_API_KEY`] });
   }
 
   // Build limits
   const limits = {
-    maxIterations: parseInt(options.maxIterations, 10),
-    maxRequests: parseInt(options.maxRequests, 10),
-    maxToolCalls: parseInt(options.maxToolCalls, 10),
+    maxIterations:
+      Number.parseInt(options.maxIterations ?? '', 10) || DEFAULT_LOOP_LIMITS.maxIterations,
+    maxRequests: Number.parseInt(options.maxRequests ?? '', 10) || DEFAULT_LOOP_LIMITS.maxRequests,
+    maxToolCalls:
+      Number.parseInt(options.maxToolCalls ?? '', 10) || DEFAULT_LOOP_LIMITS.maxToolCalls,
     maxWallClockSeconds: DEFAULT_LOOP_LIMITS.maxWallClockSeconds,
     maxOutputBytes: DEFAULT_LOOP_LIMITS.maxOutputBytes,
   };
@@ -170,21 +251,27 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
   // Create task
   const task = new Task(`task-${Date.now()}`, taskDescription);
 
-  // Create and run loop
+  // Create and run loop. The non-interactive CLI grants read-only tools only:
+  // write, shell and git-mutating tools stay denied, matching the Python CLI.
   const loop = new AgentLoop({
     task,
     provider,
     registry,
-    model: (options.model ?? config.model) as any,
-    policy: new DefaultDenyPolicy(),
+    model: model ?? 'fake-model',
+    policy: new ReadOnlyPolicy(),
     sandboxPolicy: DEFAULT_SANDBOX_POLICY,
     limits,
+    workspaceRoot: config.workspaceRoot,
   });
 
   const report = await loop.run();
 
+  // Persist the run so the session can be inspected or resumed later.
+  const sessionId = persistRun(task, providerName, model);
+
   // Print report
   console.log(`CHAD task ${report.taskId}`);
+  console.log(`  session:     ${sessionId}`);
   console.log(`  status:      ${report.status}`);
   console.log(`  outcome:     ${report.outcome}`);
   console.log(`  iterations:  ${report.iterations}`);
@@ -199,7 +286,9 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
   if (report.actions.length > 0) {
     console.log('  actions:');
     for (const action of report.actions) {
-      console.log(`    - ${action.kind} ${action.target}: ${action.ok ? 'ok' : 'failed'} ${action.detail ? `(${action.detail})` : ''}`);
+      console.log(
+        `    - ${action.kind} ${action.target}: ${action.ok ? 'ok' : 'failed'} ${action.detail ? `(${action.detail})` : ''}`
+      );
     }
   }
 
@@ -208,7 +297,10 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
     for (const result of report.results) {
       console.log(`    - ${result.name}: ${result.error ? 'error' : 'ok'}`);
       if (result.error) console.log(`        ${result.error}`);
-      else if (result.output) console.log(`        ${result.output.slice(0, 200)}${result.output.length > 200 ? '...' : ''}`);
+      else if (result.output)
+        console.log(
+          `        ${result.output.slice(0, 200)}${result.output.length > 200 ? '...' : ''}`
+        );
     }
   }
 
@@ -218,14 +310,55 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
   process.exit(2);
 }
 
-async function runTui(options: any): Promise<void> {
-  console.log('TUI not yet implemented. Use `chad run` for now.');
-  process.exit(0);
+/**
+ * Store a finished run in a new session.
+ *
+ * The task, its messages and its tool results are written so the session can
+ * be listed and restored later. A storage failure is reported but does not
+ * fail the run: the agent work already happened.
+ */
+function persistRun(task: Task, provider: string, model?: string): SessionId {
+  const store = getSessionStore();
+
+  try {
+    const sessionId = store.createSession();
+    store.saveTask(task, sessionId, provider, model);
+
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+    for (const result of task.results) {
+      store.saveToolResult(task.id, result);
+    }
+
+    return sessionId;
+  } catch (error) {
+    console.error(
+      `warning: could not persist the session: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return 'not-saved' as SessionId;
+  }
+}
+
+async function runTui(options: TuiOptions): Promise<void> {
+  const config = await loadConfig({
+    workspaceRoot: options.workspace,
+    configPath: options.config,
+  });
+
+  const { renderTui } = await import('../tui/index.js');
+
+  await renderTui({
+    workspaceRoot: config.workspaceRoot,
+    providerName: options.provider ?? config.provider ?? 'fake',
+    model: options.model ?? config.model,
+    standalone: options.standalone === true,
+  });
 }
 
 async function configGet(key: string): Promise<void> {
   const config = await loadConfig({});
-  const value = (config as any)[key];
+  const value = (config as unknown as Record<string, unknown>)[key];
   if (value === undefined) {
     console.log(`Config key '${key}' not set`);
     process.exit(1);
@@ -235,8 +368,94 @@ async function configGet(key: string): Promise<void> {
 
 async function configSet(key: string, value: string): Promise<void> {
   const configPath = resolveConfigPath({});
-  console.log(`Setting ${key}=${value} in ${configPath}`);
-  // TODO: Implement
+  const existing = await readExistingProviderModel(configPath);
+
+  // `provider` and `model` are written together by the atomic config writer
+  // whenever both are known, so the file never ends up with a provider that
+  // has lost its model. When only one of them is known the single key is
+  // written, preserving every other setting.
+  if (key === 'provider' || key === 'model') {
+    const provider = key === 'provider' ? value : existing.provider;
+    const model = key === 'model' ? value : existing.model;
+
+    if (provider && model) {
+      const written = await saveProviderModel({ configPath, provider, model });
+      console.log(`Set ${key}=${value} in ${written}`);
+      return;
+    }
+  }
+
+  const parsed = ConfigSchema.shape[key as keyof typeof ConfigSchema.shape];
+  if (!parsed) {
+    console.error(`Error: unknown config key '${key}'`);
+    process.exit(2);
+  }
+
+  const coerced = coerceConfigValue(parsed, value);
+  if (!coerced.ok) {
+    console.error(`Error: invalid value for '${key}': ${coerced.error}`);
+    process.exit(2);
+  }
+
+  await writeConfigValue(configPath, key, coerced.value);
+  console.log(`Set ${key}=${value} in ${configPath}`);
+}
+
+/**
+ * Read the provider and model already stored in a config file.
+ *
+ * A missing file is not an error here: the file is created by the write.
+ */
+async function readExistingProviderModel(
+  configPath: string
+): Promise<{ provider?: string; model?: string }> {
+  const config = await readConfigFile(configPath);
+  return { provider: config?.provider, model: config?.model };
+}
+
+/**
+ * Coerce a command-line string into the type the config schema expects.
+ *
+ * The schema is the source of truth: a value is accepted only when it
+ * satisfies the schema once coerced, so an invalid setting is reported
+ * instead of being written to `chad.toml`.
+ */
+function coerceConfigValue(
+  schema: {
+    safeParse: (value: unknown) => {
+      success: boolean;
+      data?: unknown;
+      error?: { issues: Array<{ message: string }> };
+    };
+  },
+  raw: string
+): { ok: true; value: string | number | boolean } | { ok: false; error: string } {
+  const candidates: unknown[] = [raw];
+
+  // Numeric and boolean settings arrive as strings on the command line.
+  if (/^-?\d+(?:\.\d+)?$/.test(raw)) {
+    candidates.push(Number(raw));
+  }
+  if (raw === 'true' || raw === 'false') {
+    candidates.push(raw === 'true');
+  }
+
+  for (const candidate of candidates) {
+    const result = schema.safeParse(candidate);
+    if (result.success) {
+      const data = result.data;
+      if (typeof data === 'string' || typeof data === 'number' || typeof data === 'boolean') {
+        return { ok: true, value: data };
+      }
+      return { ok: false, error: 'value must be a string, number or boolean' };
+    }
+  }
+
+  const last = schema.safeParse(raw);
+  return {
+    ok: false,
+    error: last.error?.issues[0]?.message ?? 'invalid value',
+  };
 }
 
 async function configPath(): Promise<void> {
@@ -253,14 +472,82 @@ async function providerList(): Promise<void> {
 }
 
 async function providerSelect(provider: string): Promise<void> {
-  console.log(`Fetching catalog for ${provider}...`);
-  // TODO: Implement catalog fetch
-  console.log('Not yet implemented');
+  const name = provider.toLowerCase();
+
+  if (name === 'fake') {
+    console.error(
+      'Error: the fake provider has a built-in model and no catalogue. Use `chad config set provider fake` to use it.'
+    );
+    process.exit(2);
+  }
+
+  if (!SUPPORTED_CATALOG_PROVIDERS[name as CatalogProviderName]) {
+    console.error(
+      `Error: unknown provider '${provider}'. Available: ${getProviderRegistry().list().join(', ')}`
+    );
+    process.exit(2);
+  }
+
+  console.log(`Fetching catalog for ${name}...`);
+  const catalog = await fetchProviderCatalog(name as CatalogProviderName);
+  console.log(`${catalog.providerName}: ${catalog.models.length} models`);
+
+  if (catalog.warning) {
+    console.log(`  warning: ${catalog.warning}`);
+  }
+
+  for (const model of catalog.models.slice(0, 20)) {
+    console.log(
+      `  ${model.id}  ${priceLabel(model.priceStatus)}  tools=${describeToolSupport(model.toolCall)}`
+    );
+  }
+  if (catalog.models.length > 20) {
+    console.log(`  ... and ${catalog.models.length - 20} more`);
+  }
+
+  // Remember the provider so `chad provider use <model>` saves a matching
+  // provider/model pair instead of pairing the model with a stale provider.
+  const configPath = resolveConfigPath({});
+  await writeConfigValue(configPath, 'provider', name);
+  console.log(`\nSelected provider '${name}'. Save a model with: chad provider use <model-id>`);
 }
 
 async function providerUse(model: string): Promise<void> {
-  console.log(`Saving model ${model}...`);
-  // TODO: Implement
+  const configPath = resolveConfigPath({});
+  const existing = await readExistingProviderModel(configPath);
+  const provider = existing.provider;
+
+  if (!provider || provider === 'fake') {
+    console.error(
+      'Error: no provider selected. Run `chad provider select <provider>` before choosing a model.'
+    );
+    process.exit(2);
+  }
+
+  if (!SUPPORTED_CATALOG_PROVIDERS[provider as CatalogProviderName]) {
+    console.error(`Error: provider '${provider}' has no model catalogue.`);
+    process.exit(2);
+  }
+
+  // Validate the model against the live catalogue so a typo or a model from
+  // another provider is rejected instead of being written to the config.
+  const catalog = await fetchProviderCatalog(provider as CatalogProviderName);
+  const selected = catalog.models.find((item) => item.id === model);
+
+  if (!selected) {
+    console.error(`Error: model '${model}' is not in the ${catalog.providerName} catalogue.`);
+    process.exit(2);
+  }
+
+  if (selected.toolCall === false) {
+    console.error(
+      `Error: model '${selected.id}' is marked as not supporting tool calls. CHAD's coding runtime needs tools, so it was not selected.`
+    );
+    process.exit(2);
+  }
+
+  const saved = await saveProviderModel({ configPath, provider, model: selected.id });
+  console.log(`Saved ${provider} / ${selected.id} to ${saved}.`);
 }
 
 async function sessionList(): Promise<void> {
@@ -272,16 +559,100 @@ async function sessionList(): Promise<void> {
   }
   console.log('Sessions:');
   for (const s of sessions) {
-    console.log(`  ${s.id}  created: ${s.createdAt.toISOString()}  updated: ${s.updatedAt.toISOString()}`);
+    const tasks = store.listTasks(s.id);
+    console.log(
+      `  ${s.id}  created: ${s.createdAt.toISOString()}  updated: ${s.updatedAt.toISOString()}  tasks: ${tasks.length}`
+    );
+    for (const task of tasks) {
+      console.log(`    - ${task.id}  ${task.status}  ${task.description}`);
+    }
   }
 }
 
+/**
+ * Show the restored state of a session.
+ *
+ * The task, its messages and its tool results are read back from the store
+ * exactly as they were recorded, so the conversation can be inspected before
+ * it is continued.
+ */
 async function sessionResume(id: string): Promise<void> {
-  console.log(`Resuming session ${id}...`);
-  // TODO: Implement
+  const store = getSessionStore();
+  const sessionId = id as SessionId;
+  const session = store.getSession(sessionId);
+
+  if (!session) {
+    console.error(`Error: no session '${id}'. Run \`chad session list\` to see the sessions.`);
+    process.exit(1);
+  }
+
+  const tasks = store.listTasks(sessionId);
+  console.log(`Session ${session.id}`);
+  console.log(`  created: ${session.createdAt.toISOString()}`);
+  console.log(`  updated: ${session.updatedAt.toISOString()}`);
+  console.log(`  tasks:   ${tasks.length}`);
+
+  for (const task of tasks) {
+    console.log(`\nTask ${task.id}  [${task.status}]`);
+    console.log(`  ${task.description}`);
+    if (task.provider) {
+      console.log(`  provider: ${task.provider}${task.model ? ` · model: ${task.model}` : ''}`);
+    }
+  }
+
+  const latest = store.getLatestTask(sessionId);
+  if (!latest) {
+    console.log('\nNo task recorded for this session.');
+    return;
+  }
+
+  console.log(`\nConversation of ${latest.id}:`);
+  for (const message of latest.messages) {
+    const label = message.role.padEnd(9);
+    const text = message.content.replace(/\s+$/, '') || '(empty)';
+    console.log(`  ${label} ${text}`);
+  }
+
+  if (latest.results.length > 0) {
+    console.log('\nTool results:');
+    for (const result of latest.results) {
+      console.log(`  ${result.name}: ${result.error ? `error (${result.error})` : 'ok'}`);
+    }
+  }
 }
 
-async function sessionDelete(id: string): Promise<void> {
-  console.log(`Deleting session ${id}...`);
-  // TODO: Implement
+/**
+ * Delete a session and everything recorded under it.
+ *
+ * The deletion is irreversible, so it only runs when the caller confirms it
+ * with `--yes`.
+ */
+async function sessionDelete(id: string, confirmed: boolean): Promise<void> {
+  const store = getSessionStore();
+  const sessionId = id as SessionId;
+  const session = store.getSession(sessionId);
+
+  if (!session) {
+    console.error(`Error: no session '${id}'.`);
+    process.exit(1);
+  }
+
+  const tasks = store.listTasks(sessionId);
+
+  if (!confirmed) {
+    console.log(`Session ${session.id} holds ${tasks.length} task(s):`);
+    for (const task of tasks) {
+      console.log(`  - ${task.id}  ${task.description}`);
+    }
+    console.log('\nThis cannot be undone. Re-run with --yes to delete the session.');
+    process.exit(2);
+  }
+
+  const deleted = store.deleteSession(sessionId);
+  if (!deleted) {
+    console.error(`Error: session '${id}' could not be deleted.`);
+    process.exit(1);
+  }
+
+  console.log(`Deleted session ${session.id} (${tasks.length} task(s)).`);
 }

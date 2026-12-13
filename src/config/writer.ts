@@ -2,13 +2,13 @@
  * Atomic configuration writer with preservation of existing settings.
  */
 
-import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
 
-const CONFIG_FILENAME = 'chad.toml';
+const _CONFIG_FILENAME = 'chad.toml';
 
 // ============================================================================
 // Atomic Write
@@ -30,7 +30,12 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   if (!provider || !model) {
     throw new Error('Provider and model must be non-empty strings');
   }
-  if (provider.includes('\n') || provider.includes('\r') || model.includes('\n') || model.includes('\r')) {
+  if (
+    provider.includes('\n') ||
+    provider.includes('\r') ||
+    model.includes('\n') ||
+    model.includes('\r')
+  ) {
     throw new Error('Provider and model must be single-line strings');
   }
 
@@ -58,7 +63,7 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
 
   // Prepare new [chad] section
   const chadSection = {
-    ...(existingData.chad as Record<string, unknown> || {}),
+    ...((existingData.chad as Record<string, unknown>) || {}),
     provider,
     model,
   };
@@ -83,7 +88,7 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   } else {
     // Replace existing [chad] section
     const lines = existingContent.split('\n');
-    const tableStart = lines.findIndex(line => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
+    const tableStart = lines.findIndex((line) => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
     if (tableStart === -1) {
       throw new Error('Could not find [chad] section in config');
     }
@@ -92,7 +97,7 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
     let tableEnd = lines.length;
     for (let i = tableStart + 1; i < lines.length; i++) {
       const line = lines[i]!;
-      if (/^\s*\[{1,2}[^]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
+      if (/^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
         tableEnd = i;
         break;
       }
@@ -108,16 +113,17 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
     }
 
     // provider and model are validated non-empty strings at function start
-    const newChad: Record<string, string | number | boolean> = { ...preserved } as Record<string, string | number | boolean>;
+    const newChad: Record<string, string | number | boolean> = { ...preserved } as Record<
+      string,
+      string | number | boolean
+    >;
     newChad.provider = provider;
     newChad.model = model;
-    const newChadLines = stringify(newChad).split('\n').filter(l => l.trim() !== '');
+    const newChadLines = stringify(newChad)
+      .split('\n')
+      .filter((l) => l.trim() !== '');
 
-    const newLines = [
-      ...lines.slice(0, tableStart + 1),
-      ...newChadLines,
-      ...lines.slice(tableEnd),
-    ];
+    const newLines = [...lines.slice(0, tableStart + 1), ...newChadLines, ...lines.slice(tableEnd)];
     newContent = newLines.join('\n');
     if (existingContent.endsWith('\n')) {
       newContent += '\n';
@@ -133,10 +139,91 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   return configPath;
 }
 
+/**
+ * Write a single key of the `[chad]` section, preserving every other key and
+ * any other TOML table in the file.
+ */
+export async function writeConfigValue(
+  configPath: string,
+  key: string,
+  value: string | number | boolean
+): Promise<string> {
+  const target = resolve(configPath);
+
+  let existingContent = '';
+  let existingMode = 0o600;
+  let existingData: Record<string, unknown> = {};
+
+  try {
+    const stats = await stat(target);
+    existingMode = stats.mode & 0o777;
+    existingContent = await readFile(target, 'utf-8');
+    existingData = parseToml(existingContent) as Record<string, unknown>;
+  } catch {
+    // File doesn't exist yet; a new one is created below.
+  }
+
+  if (existingData.chad && typeof existingData.chad !== 'object') {
+    throw new Error('Invalid config: [chad] must be a TOML table');
+  }
+
+  const chadSection: Record<string, string | number | boolean> = {
+    ...((existingData.chad as Record<string, string | number | boolean>) || {}),
+    [key]: value,
+  };
+
+  const hasChadSection = /^\s*\[chad\]\s*(?:#.*)?$/m.test(existingContent);
+
+  let newContent: string;
+  if (!hasChadSection) {
+    newContent = existingContent;
+    if (newContent && !newContent.endsWith('\n')) {
+      newContent += '\n';
+    }
+    if (newContent && !newContent.endsWith('\n\n')) {
+      newContent += '\n';
+    }
+    newContent += '[chad]\n';
+    newContent += stringify(chadSection);
+    newContent += '\n';
+  } else {
+    const lines = existingContent.split('\n');
+    const tableStart = lines.findIndex((line) => /^\s*\[chad\]\s*(?:#.*)?$/.test(line));
+    if (tableStart === -1) {
+      throw new Error('Could not find [chad] section in config');
+    }
+
+    let tableEnd = lines.length;
+    for (let i = tableStart + 1; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (/^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
+        tableEnd = i;
+        break;
+      }
+    }
+
+    const newChadLines = stringify(chadSection)
+      .split('\n')
+      .filter((line) => line.trim() !== '');
+
+    const newLines = [...lines.slice(0, tableStart + 1), ...newChadLines, ...lines.slice(tableEnd)];
+    newContent = newLines.join('\n');
+    if (existingContent.endsWith('\n')) {
+      newContent += '\n';
+    }
+  }
+
+  const tempPath = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(tempPath, newContent, { mode: existingMode, encoding: 'utf-8' });
+  await rename(tempPath, target);
+
+  return target;
+}
+
 // ============================================================================
 // Read Config File (for inspection)
 // ============================================================================
-
 export async function readConfigFile(configPath: string): Promise<Config | null> {
   try {
     const content = await readFile(resolve(configPath), 'utf-8');

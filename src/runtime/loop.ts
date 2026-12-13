@@ -3,30 +3,61 @@
  */
 
 import type {
-  Task,
-  TaskId,
-  TaskStatus,
-  TaskReport,
+  ActionPerformed,
   LoopLimits,
   LoopOutcome,
-  ActionPerformed,
   Message,
-  ToolCall,
-  ToolResult,
-  Role,
-  ProviderName,
   ModelName,
+  Task,
+  TaskReport,
+  ToolCallId,
+  ToolResult,
 } from '../domain/contracts.js';
-import type { Provider, ToolSchema, ModelResponse } from '../gateway/contracts.js';
-import type { Tool, ToolRegistry } from './tools/base.js';
-import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
-import type { RuntimeEvent, EventEmitter } from '../domain/events.js';
+import { newMessageId } from '../domain/contracts.js';
+import type {
+  EventEmitter,
+  EventSink,
+  RuntimeEvent,
+  RuntimeEventMap,
+  RuntimeEventType,
+} from '../domain/events.js';
 import { EventBus } from '../domain/events.js';
-import { newMessageId, newToolCallId, DEFAULT_LOOP_LIMITS } from '../domain/contracts.js';
+import { parseJsonObject } from '../gateway/adapters/json.js';
+import type { ModelResponse, Provider } from '../gateway/contracts.js';
+import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
+import type { ToolRegistry } from './tools/base.js';
 
 // ============================================================================
 // Agent Loop Types
 // ============================================================================
+
+export type PermissionResolution = 'allow' | 'deny';
+
+/** A tool call that requires an interactive decision from the user. */
+export interface PermissionRequest {
+  readonly tool: string;
+  readonly toolCallId: ToolCallId;
+  readonly arguments: Readonly<Record<string, unknown>>;
+  readonly risk: 'read' | 'write' | 'execute' | 'dangerous';
+}
+
+/** Resolves an `ask` permission decision. */
+export type PermissionResolver = (request: PermissionRequest) => Promise<PermissionResolution>;
+
+/** Tool call accumulated from streamed chunks. */
+interface PendingToolCall {
+  id: ToolCallId;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawArguments: string;
+}
+
+/**
+ * Maximum number of tool output characters carried by a `tool_completed`
+ * event. The full output stays in the task history; the event only carries a
+ * bounded preview so clients cannot be flooded by a large command result.
+ */
+const MAX_EVENT_OUTPUT_CHARS = 4000;
 
 export interface AgentLoopOptions {
   readonly task: Task;
@@ -36,7 +67,13 @@ export interface AgentLoopOptions {
   readonly policy: PermissionPolicy;
   readonly sandboxPolicy: SandboxPolicy;
   readonly limits: LoopLimits;
-  readonly onEvent?: EventEmitter;
+  readonly onEvent?: EventSink;
+  /** Called when the policy asks for confirmation. Without it, `ask` is denied. */
+  readonly permissionResolver?: PermissionResolver;
+  /** Use the provider streaming API when it is available. */
+  readonly streaming?: boolean;
+  /** Root directory tools are bound to. Defaults to the current directory. */
+  readonly workspaceRoot?: string;
 }
 
 // ============================================================================
@@ -75,7 +112,7 @@ export class AgentLoop implements EventEmitter {
     // Forward events to external listener
     if (options.onEvent) {
       this.eventBus.on(async (event) => {
-        await options.onEvent!.emit(event);
+        await options.onEvent?.emit(event);
       });
     }
   }
@@ -101,7 +138,15 @@ export class AgentLoop implements EventEmitter {
     this.abortController.abort();
   }
 
-  getState(): { task: Task; cancelled: boolean; startTime: number; iterations: number; requests: number; toolCalls: number; actions: ActionPerformed[] } {
+  getState(): {
+    task: Task;
+    cancelled: boolean;
+    startTime: number;
+    iterations: number;
+    requests: number;
+    toolCalls: number;
+    actions: ActionPerformed[];
+  } {
     return {
       task: this.task,
       cancelled: this.cancelled,
@@ -126,15 +171,27 @@ export class AgentLoop implements EventEmitter {
 
     // Initialize task
     this.task.transition('running');
-    await this.emitEvent('user_message_accepted', { task: this.task.description, taskId: this.task.id });
+    await this.emitEvent('user_message_accepted', {
+      task: this.task.description,
+      taskId: this.task.id,
+    });
 
-    // Add system message
+    // Seed the conversation. The system prompt comes first, then the user
+    // turn: providers require the first non-system message to come from the
+    // user. Any prior conversation supplied by the caller is kept between
+    // the system prompt and the new user turn.
     const systemMessage: Message = {
       id: newMessageId(),
       role: 'system',
       content: this.buildSystemPrompt(this.task),
     };
-    this.task.messages.push(systemMessage);
+    const userMessage: Message = {
+      id: newMessageId(),
+      role: 'user',
+      content: this.task.description,
+    };
+    this.task.messages.unshift(systemMessage);
+    this.task.messages.push(userMessage);
 
     // Main loop
     while (true) {
@@ -166,20 +223,26 @@ export class AgentLoop implements EventEmitter {
 
       let response: ModelResponse;
       try {
-        response = await this.provider.request(this.model, messages, this.registry.schemas());
+        response = await this.requestModel(messages);
       } catch (error) {
         await this.emitEvent('model_response_received', {
           request: this.requests,
+          toolCalls: 0,
+          contentLength: 0,
           error: error instanceof Error ? error.message : String(error),
         });
         this.task.transition('failed');
-        return this.createReport('failed', `Provider error: ${error instanceof Error ? error.message : String(error)}`);
+        return this.createReport(
+          'failed',
+          `Provider error: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
 
       await this.emitEvent('model_response_received', {
         request: this.requests,
         toolCalls: response.toolCalls.length,
         contentLength: response.content.length,
+        content: response.content,
         usage: response.usage,
       });
 
@@ -201,6 +264,15 @@ export class AgentLoop implements EventEmitter {
         this.task.transition('completed');
         return this.createReport('completed');
       }
+
+      // Keep the assistant turn (with its tool calls) in the history: providers
+      // expect the tool call to precede its tool result.
+      this.task.messages.push({
+        id: newMessageId(),
+        role: 'assistant',
+        content: response.content,
+        toolCalls: response.toolCalls,
+      });
 
       // ACT: Execute tool calls
       if (this.task.status !== 'running') {
@@ -239,12 +311,64 @@ export class AgentLoop implements EventEmitter {
 
         // Check permissions
         const decision = this.policy.decide(toolCall.name, toolCall.arguments);
+        let permitted = decision === 'allow';
+
+        if (decision === 'ask') {
+          const request: PermissionRequest = {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            arguments: toolCall.arguments,
+            risk: tool.spec.risk,
+          };
+
+          await this.emitEvent('permission_required', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            arguments: toolCall.arguments,
+            risk: tool.spec.risk,
+            decision: 'ask',
+          });
+
+          if (!this.options.permissionResolver) {
+            // No interactive surface available: fail closed.
+            this.task.transition('waiting_for_permission');
+            return this.createReport('waiting_for_permission');
+          }
+
+          const resolution = await this.options.permissionResolver(request);
+          permitted = resolution === 'allow';
+
+          if (!permitted) {
+            const denied: ToolResult = {
+              toolCallId: toolCall.id,
+              name: toolCall.name,
+              error: 'Permission denied by user',
+            };
+            this.task.results.push(denied);
+            this.task.messages.push({
+              id: newMessageId(),
+              role: 'tool',
+              content: 'Permission denied by user',
+              toolCallId: toolCall.id,
+            });
+            await this.emitEvent('tool_completed', {
+              tool: toolCall.name,
+              toolCallId: toolCall.id,
+              ok: false,
+              error: 'Permission denied by user',
+              durationMs: 0,
+            });
+            continue;
+          }
+        }
+
         if (decision === 'deny') {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
             arguments: toolCall.arguments,
             risk: tool.spec.risk,
+            decision: 'deny',
           });
           this.task.transition('waiting_for_permission');
           return this.createReport('waiting_for_permission');
@@ -253,9 +377,10 @@ export class AgentLoop implements EventEmitter {
         // Execute tool
         const startTime = Date.now();
         const context = {
-          workspaceRoot: '', // TODO: get actual workspace root from config
-          sessionId: '',
+          workspaceRoot: this.options.workspaceRoot ?? process.cwd(),
+          sessionId: this.task.id,
           abortSignal: this.abortController.signal,
+          toolCallId: toolCall.id,
         };
 
         const result = await tool.call(toolCall.arguments, context);
@@ -264,7 +389,7 @@ export class AgentLoop implements EventEmitter {
         // Bound output
         let output = result.output ?? '';
         if (output.length > this.limits.maxOutputBytes) {
-          output = output.slice(0, this.limits.maxOutputBytes) + '\n...[output truncated]';
+          output = `${output.slice(0, this.limits.maxOutputBytes)}\n...[output truncated]`;
         }
 
         const finalResult: ToolResult = {
@@ -287,6 +412,10 @@ export class AgentLoop implements EventEmitter {
           toolCallId: toolCall.id,
           ok,
           error: result.error,
+          output:
+            output.length > MAX_EVENT_OUTPUT_CHARS
+              ? output.slice(0, MAX_EVENT_OUTPUT_CHARS)
+              : output,
           outputLength: output.length,
           durationMs,
         });
@@ -315,6 +444,84 @@ export class AgentLoop implements EventEmitter {
   // ============================================================================
   // Helpers
   // ============================================================================
+
+  /**
+   * Request the model, using the provider streaming API when enabled and
+   * available. Streamed content is forwarded as `model_stream_chunk` events
+   * so clients (TUI, CLI) can render tokens as they arrive.
+   */
+  private async requestModel(messages: readonly Message[]): Promise<ModelResponse> {
+    const tools = this.registry.schemas();
+    const streamRequest = this.provider.streamRequest;
+
+    if (!this.options.streaming || typeof streamRequest !== 'function') {
+      return this.provider.request(this.model, messages, tools);
+    }
+
+    let content = '';
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
+    const pending = new Map<string, PendingToolCall>();
+
+    for await (const chunk of streamRequest.call(this.provider, this.model, messages, tools)) {
+      switch (chunk.type) {
+        case 'content':
+          content += chunk.text;
+          await this.emitEvent('model_stream_chunk', { text: chunk.text });
+          break;
+        case 'tool_call': {
+          const existing = pending.get(chunk.toolCall.id);
+          pending.set(chunk.toolCall.id, {
+            id: chunk.toolCall.id,
+            name: chunk.toolCall.name || existing?.name || '',
+            arguments: { ...existing?.arguments, ...chunk.toolCall.arguments },
+            rawArguments: existing?.rawArguments ?? '',
+          });
+          break;
+        }
+        case 'tool_call_delta': {
+          const key = chunk.toolCallId || 'pending';
+          const existing = pending.get(key) ?? {
+            id: chunk.toolCallId,
+            name: '',
+            arguments: {},
+            rawArguments: '',
+          };
+          existing.name = chunk.partial.name ?? existing.name;
+          if (chunk.partial.arguments) {
+            existing.arguments = { ...existing.arguments, ...chunk.partial.arguments };
+          }
+          if (chunk.argumentsDelta) {
+            existing.rawArguments += chunk.argumentsDelta;
+          }
+          pending.set(key, existing);
+          break;
+        }
+        case 'usage':
+          usage = chunk.usage;
+          break;
+        case 'error':
+          throw chunk.error;
+      }
+    }
+
+    const toolCalls = Array.from(pending.values()).map((call) => {
+      const parsed = call.rawArguments ? parseJsonObject(call.rawArguments) : {};
+      return {
+        id: call.id,
+        name: call.name,
+        arguments:
+          Object.keys(parsed).length > 0 ? { ...call.arguments, ...parsed } : call.arguments,
+      };
+    });
+
+    return {
+      content,
+      toolCalls,
+      usage,
+      stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
+      model: this.model,
+    };
+  }
 
   private checkLimits(): string | null {
     if (this.cancelled) return 'cancelled';
@@ -359,12 +566,15 @@ Task: ${task.description}`;
     };
   }
 
-  private async emitEvent(type: RuntimeEvent['type'], payload: unknown): Promise<void> {
+  private async emitEvent<T extends RuntimeEventType>(
+    type: T,
+    payload: RuntimeEventMap[T]
+  ): Promise<void> {
     await this.emit({
       type,
       timestamp: new Date(),
       payload,
-    });
+    } as RuntimeEvent);
   }
 }
 

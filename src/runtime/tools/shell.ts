@@ -4,9 +4,9 @@
 
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, resolveWithin, WorkspaceEscapeError } from './base.js';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 import type { SandboxPolicy } from '../permissions/sandbox.js';
+import { BaseTool, resolveWithin } from './base.js';
 
 // ============================================================================
 // Default Sandbox Policy (re-exported from permissions)
@@ -22,7 +22,10 @@ export type { SandboxPolicy } from '../permissions/sandbox.js';
 // ============================================================================
 
 const ShellSchema = z.object({
-  command: z.array(z.string()).min(1).describe('Command and arguments (array, never a shell string)'),
+  command: z
+    .array(z.string())
+    .min(1)
+    .describe('Command and arguments (array, never a shell string)'),
   cwd: z.string().optional().describe('Working directory (relative to workspace)'),
   env: z.record(z.string(), z.string()).optional().describe('Additional environment variables'),
   timeoutSeconds: z.number().int().positive().max(300).default(30).describe('Timeout in seconds'),
@@ -47,7 +50,10 @@ export class ShellTool extends BaseTool {
     this.sandboxPolicy = policy;
   }
 
-  protected async execute(args: z.infer<typeof ShellSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof ShellSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const cwd = args.cwd ? resolveWithin(context.workspaceRoot, args.cwd) : context.workspaceRoot;
     const command = args.command[0]!;
     const commandArgs = args.command.slice(1);
@@ -65,22 +71,47 @@ export class ShellTool extends BaseTool {
       fullArgs = commandArgs;
     }
 
-    return await this.runCommand(fullCommand, fullArgs, cwd, args.env as Record<string, string> | undefined, args.timeoutSeconds, context.abortSignal);
+    return await this.runCommand(
+      fullCommand,
+      fullArgs,
+      cwd,
+      args.env as Record<string, string> | undefined,
+      args.timeoutSeconds,
+      context.abortSignal
+    );
   }
 
   private buildBwrapArgs(cwd: string): string[] {
     const args = [
-      '--ro-bind', '/usr', '/usr',
-      '--ro-bind', '/lib', '/lib',
-      '--ro-bind', '/lib64', '/lib64',
-      '--ro-bind', '/bin', '/bin',
-      '--ro-bind', '/sbin', '/sbin',
-      '--ro-bind', '/etc', '/etc',
-      '--bind', cwd, cwd,
-      '--proc', '/proc',
-      '--dev', '/dev',
-      '--tmpfs', '/tmp',
-      '--tmpfs', '/run',
+      '--ro-bind',
+      '/usr',
+      '/usr',
+      '--ro-bind',
+      '/lib',
+      '/lib',
+      '--ro-bind',
+      '/lib64',
+      '/lib64',
+      '--ro-bind',
+      '/bin',
+      '/bin',
+      '--ro-bind',
+      '/sbin',
+      '/sbin',
+      '--ro-bind',
+      '/etc',
+      '/etc',
+      '--bind',
+      cwd,
+      cwd,
+      '--proc',
+      '/proc',
+      '--dev',
+      '/dev',
+      '--tmpfs',
+      '/tmp',
+      '--tmpfs',
+      '/run',
       '--unshare-net',
       '--unshare-ipc',
       '--unshare-pid',
@@ -113,7 +144,7 @@ export class ShellTool extends BaseTool {
     args: string[],
     cwd: string,
     env?: Record<string, string>,
-    timeoutSeconds: number = 30,
+    timeoutSeconds = 30,
     abortSignal?: AbortSignal
   ): Promise<ToolResult> {
     return new Promise((resolve) => {

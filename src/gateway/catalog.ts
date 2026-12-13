@@ -3,10 +3,7 @@
  * Fetches from models.dev and NVIDIA live inventory.
  */
 
-import type {
-  CatalogModel,
-  ProviderCatalog,
-} from './contracts.js';
+import type { CatalogModel, ProviderCatalog } from './contracts.js';
 
 const MODELS_DEV_URL = 'https://models.dev/api.json';
 const NVIDIA_MODELS_URL = 'https://integrate.api.nvidia.com/v1/models';
@@ -51,7 +48,7 @@ function toBoolean(value: unknown): boolean | null {
 function toInteger(value: unknown): number | null {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 0) return value;
   if (typeof value === 'string') {
-    const n = parseInt(value, 10);
+    const n = Number.parseInt(value, 10);
     if (Number.isInteger(n) && n >= 0) return n;
   }
   return null;
@@ -113,7 +110,7 @@ async function fetchNvidiaInventory(timeoutMs: number): Promise<Set<string>> {
       throw new CatalogError(`NVIDIA inventory HTTP error (${response.status})`);
     }
 
-    const payload = await response.json() as Record<string, unknown>;
+    const payload = (await response.json()) as Record<string, unknown>;
     const data = payload.data;
     if (!Array.isArray(data)) {
       throw new CatalogError('NVIDIA inventory response has unexpected format');
@@ -135,7 +132,9 @@ async function fetchNvidiaInventory(timeoutMs: number): Promise<Set<string>> {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CatalogError('NVIDIA inventory request timeout');
     }
-    throw new CatalogError(`NVIDIA inventory unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    throw new CatalogError(
+      `NVIDIA inventory unavailable: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -165,7 +164,9 @@ async function fetchModelsDev(timeoutMs: number): Promise<Record<string, unknown
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CatalogError('Models.dev request timeout');
     }
-    throw new CatalogError(`Models.dev unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    throw new CatalogError(
+      `Models.dev unavailable: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -211,16 +212,17 @@ export async function fetchProviderCatalog(
       const liveIds = await fetchNvidiaInventory(timeoutMs);
       liveInventoryVerified = true;
 
-      const models = Array.from(liveIds).map(modelId =>
-        referenceModels[modelId] ?? {
-          id: modelId,
-          name: modelId,
-          inputPrice: null,
-          outputPrice: null,
-          toolCall: null,
-          contextLimit: null,
-          priceStatus: 'unknown' as const,
-        }
+      const models = Array.from(liveIds).map(
+        (modelId) =>
+          referenceModels[modelId] ?? {
+            id: modelId,
+            name: modelId,
+            inputPrice: null,
+            outputPrice: null,
+            toolCall: null,
+            contextLimit: null,
+            priceStatus: 'unknown' as const,
+          }
       );
 
       models.sort((a, b) => {

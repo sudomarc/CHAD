@@ -6,10 +6,10 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parse } from '@iarna/toml';
 import type { Config, TomlConfig } from '../domain/contracts.js';
-import { DEFAULT_CONFIG, validateConfig, mergeConfigs } from './schema.js';
+import { DEFAULT_CONFIG, mergeConfigs, validateConfig } from './schema.js';
 
 const CONFIG_FILENAME = 'chad.toml';
 
@@ -63,7 +63,9 @@ async function loadTomlFile(path: string): Promise<Record<string, unknown>> {
   try {
     return parse(content) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(
+      `Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 

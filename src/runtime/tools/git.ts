@@ -3,9 +3,9 @@
  */
 
 import { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, resolveWithin } from './base.js';
-import { ShellTool } from './shell.js';
+import type { ToolResult } from '../../domain/contracts.js';
+import { BaseTool } from './base.js';
+import type { ShellTool } from './shell.js';
 
 // ============================================================================
 // Git Status Tool
@@ -30,9 +30,16 @@ export class GitStatusTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitStatusSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitStatusSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const result = await this.shell.call(
-      { command: ['git', 'status', '--porcelain'], cwd: args.path, timeoutSeconds: this.spec.timeoutSeconds },
+      {
+        command: ['git', 'status', '--porcelain'],
+        cwd: args.path,
+        timeoutSeconds: this.spec.timeoutSeconds,
+      },
       context
     );
     return { ...result, name: this.spec.name };
@@ -64,7 +71,10 @@ export class GitDiffTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitDiffSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitDiffSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const cmd = ['git', 'diff'];
     if (args.staged) cmd.push('--staged');
     if (args.file) cmd.push('--', args.file);
@@ -103,7 +113,10 @@ export class GitLogTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitLogSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitLogSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const cmd = ['git', 'log'];
     if (args.oneline) cmd.push('--oneline');
     cmd.push(`-n${args.maxCount}`);
@@ -143,7 +156,10 @@ export class GitCommitTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitCommitSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitCommitSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     if (args.addAll) {
       const addResult = await this.shell.call(
         { command: ['git', 'add', '-A'], cwd: args.path, timeoutSeconds: 10 },
@@ -197,7 +213,10 @@ export class GitPushTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitPushSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitPushSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const cmd = ['git', 'push'];
     if (args.force) cmd.push('--force');
     if (args.setUpstream) cmd.push('--set-upstream');

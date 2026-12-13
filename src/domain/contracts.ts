@@ -14,12 +14,24 @@ export type MessageId = string;
 export type ProviderName = string;
 export type ModelName = string;
 
-export function taskId(id: string): TaskId { return id; }
-export function sessionId(id: string): SessionId { return id; }
-export function toolCallId(id: string): ToolCallId { return id; }
-export function messageId(id: string): MessageId { return id; }
-export function providerName(name: string): ProviderName { return name; }
-export function modelName(name: string): ModelName { return name; }
+export function taskId(id: string): TaskId {
+  return id;
+}
+export function sessionId(id: string): SessionId {
+  return id;
+}
+export function toolCallId(id: string): ToolCallId {
+  return id;
+}
+export function messageId(id: string): MessageId {
+  return id;
+}
+export function providerName(name: string): ProviderName {
+  return name;
+}
+export function modelName(name: string): ModelName {
+  return name;
+}
 
 // ============================================================================
 // Result Type for Explicit Error Handling
@@ -29,8 +41,12 @@ export type Result<T, E> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: E };
 
-export function ok<T>(value: T): Result<T, never> { return { ok: true, value }; }
-export function err<E>(error: E): Result<never, E> { return { ok: false, error }; }
+export function ok<T>(value: T): Result<T, never> {
+  return { ok: true, value };
+}
+export function err<E>(error: E): Result<never, E> {
+  return { ok: false, error };
+}
 
 export function isOk<T, E>(result: Result<T, E>): result is { ok: true; value: T } {
   return result.ok;
@@ -287,7 +303,7 @@ export class PermissionDeniedError extends ChadError {
 }
 
 export class CancellationError extends ChadError {
-  constructor(message: string = 'Operation cancelled') {
+  constructor(message = 'Operation cancelled') {
     super(message, 'CANCELLED');
     this.name = 'CancellationError';
   }
@@ -312,11 +328,19 @@ export class ValidationError extends ChadError {
 // Utility Functions
 // ============================================================================
 
-export function newId(prefix: string = 'msg'): string {
+export function newId(prefix = 'msg'): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
 }
 
-export function newTaskId(): TaskId { return taskId(newId('task')); }
-export function newSessionId(): SessionId { return sessionId(newId('sess')); }
-export function newToolCallId(): ToolCallId { return toolCallId(newId('tc')); }
-export function newMessageId(): MessageId { return messageId(newId('msg')); }
+export function newTaskId(): TaskId {
+  return taskId(newId('task'));
+}
+export function newSessionId(): SessionId {
+  return sessionId(newId('sess'));
+}
+export function newToolCallId(): ToolCallId {
+  return toolCallId(newId('tc'));
+}
+export function newMessageId(): MessageId {
+  return messageId(newId('msg'));
+}

@@ -3,18 +3,26 @@
  */
 
 import { readFile, stat } from 'node:fs/promises';
-import { resolve, dirname, basename } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 // ============================================================================
 // Markers
 // ============================================================================
 
 const VCS_MARKERS = ['.git', '.hg', '.svn'];
-const PROJECT_MARKERS = ['chad.toml', 'AGENTS.md', 'CLAUDE.md', 'pyproject.toml', 'setup.py', 'setup.cfg', 'package.json'];
+const PROJECT_MARKERS = [
+  'chad.toml',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'pyproject.toml',
+  'setup.py',
+  'setup.cfg',
+  'package.json',
+];
 const ALL_MARKERS = [...VCS_MARKERS, ...PROJECT_MARKERS];
 
 const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'chad.toml'] as const;
-export type InstructionFileName = typeof INSTRUCTION_FILES[number];
+export type InstructionFileName = (typeof INSTRUCTION_FILES)[number];
 
 // ============================================================================
 // Types

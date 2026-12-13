@@ -2,8 +2,8 @@
  * Base tool implementation with workspace-boundary enforcement and Zod validation.
  */
 
-import { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
+import type { z } from 'zod';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 
 // ============================================================================
 // Tool Specification
@@ -39,7 +39,7 @@ export class WorkspaceEscapeError extends Error {
 export function resolveWithin(workspace: string, ...parts: string[]): string {
   const root = resolve(workspace);
   const target = resolve(root, ...parts);
-  if (!target.startsWith(root + '/') && target !== root) {
+  if (!target.startsWith(`${root}/`) && target !== root) {
     throw new WorkspaceEscapeError(target);
   }
   return target;
@@ -55,6 +55,14 @@ export interface ToolContext {
   readonly workspaceRoot: string;
   readonly sessionId?: string;
   readonly abortSignal: AbortSignal;
+  /**
+   * Identifier of the model tool call being executed.
+   *
+   * Tools cannot know their own call id, so the runtime stamps every result
+   * with this value. Without it a tool result cannot be correlated with the
+   * call that produced it.
+   */
+  readonly toolCallId?: ToolCallId;
 }
 
 export interface Tool {
@@ -74,29 +82,36 @@ export abstract class BaseTool implements Tool {
   }
 
   async call(args: unknown, context: ToolContext): Promise<ToolResult> {
+    // The call id is supplied by the runtime: a tool only knows the id of the
+    // request that invoked it through its context.
+    const toolCallId = context.toolCallId ?? ('' as ToolCallId);
+
     // Validate arguments
     const parseResult = this.spec.inputSchema.safeParse(args);
     if (!parseResult.success) {
-      const errors = parseResult.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ');
+      const errors = parseResult.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join('; ');
       return {
-        toolCallId: '' as ToolCallId,
+        toolCallId,
         name: this.spec.name,
         error: `Validation failed: ${errors}`,
       };
     }
 
     try {
-      return await this.execute(parseResult.data, context);
+      const result = await this.execute(parseResult.data, context);
+      return { ...result, toolCallId };
     } catch (error) {
       if (error instanceof WorkspaceEscapeError) {
         return {
-          toolCallId: '' as ToolCallId,
+          toolCallId,
           name: this.spec.name,
           error: error.message,
         };
       }
       return {
-        toolCallId: '' as ToolCallId,
+        toolCallId,
         name: this.spec.name,
         error: `${this.spec.name} failed: ${error instanceof Error ? error.message : String(error)}`,
       };
@@ -139,7 +154,7 @@ export class ToolRegistry {
   }
 
   schemas(): readonly ToolSchema[] {
-    return Array.from(this.tools.values()).map(tool => ({
+    return Array.from(this.tools.values()).map((tool) => ({
       name: tool.spec.name,
       description: tool.spec.description,
       inputSchema: this.zodToJsonSchema(tool.spec.inputSchema),

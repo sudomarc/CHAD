@@ -2,20 +2,37 @@
  * Anthropic Messages API adapter.
  */
 
+import type { Message, ToolCallId } from '../../domain/contracts.js';
 import type {
+  ModelResponse,
   Provider,
   ProviderCapabilities,
   ProviderConfig,
-  ModelResponse,
   StreamChunk,
-  ToolSchema,
   ToolCall,
+  ToolSchema,
 } from '../contracts.js';
-import type { Message, ToolCallId } from '../../domain/contracts.js';
+import { parseJsonObject } from './json.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS = 4096;
+
+/** A content block in the Anthropic Messages API wire format. */
+type AnthropicContentBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | {
+      readonly type: 'tool_use';
+      readonly id: string;
+      readonly name: string;
+      readonly input: Readonly<Record<string, unknown>>;
+    }
+  | { readonly type: 'tool_result'; readonly tool_use_id: string; readonly content: string };
+
+interface AnthropicMessage {
+  readonly role: 'user' | 'assistant';
+  readonly content: string | AnthropicContentBlock[];
+}
 
 export class AnthropicProvider implements Provider {
   readonly name = 'anthropic' as const;
@@ -47,7 +64,11 @@ export class AnthropicProvider implements Provider {
     };
   }
 
-  async request(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse> {
+  async request(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
     const { system, chatMessages } = this.formatMessages(messages);
     const body: Record<string, unknown> = {
       model,
@@ -60,7 +81,7 @@ export class AnthropicProvider implements Provider {
       body.system = system;
     }
     if (tools.length > 0) {
-      body.tools = tools.map(t => ({
+      body.tools = tools.map((t) => ({
         name: t.name,
         description: t.description,
         input_schema: t.inputSchema,
@@ -71,7 +92,11 @@ export class AnthropicProvider implements Provider {
     return this.parseResponse(response, model);
   }
 
-  async *streamRequest(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk> {
+  async *streamRequest(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
     const { system, chatMessages } = this.formatMessages(messages);
     const body: Record<string, unknown> = {
       model,
@@ -84,7 +109,7 @@ export class AnthropicProvider implements Provider {
       body.system = system;
     }
     if (tools.length > 0) {
-      body.tools = tools.map(t => ({
+      body.tools = tools.map((t) => ({
         name: t.name,
         description: t.description,
         input_schema: t.inputSchema,
@@ -92,8 +117,9 @@ export class AnthropicProvider implements Provider {
     }
 
     const response = await this.postStream('/messages', body);
-    // Use mutable object for streaming tool call accumulation
-    let currentToolCall: { id: string; name: string; arguments: Record<string, unknown> } | null = null;
+    // Accumulate the raw JSON fragments: each fragment is only a part of the
+    // final JSON document, so it cannot be parsed on its own.
+    let currentToolCall: { id: string; name: string; argumentsText: string } | null = null;
     let currentToolCallId: ToolCallId | null = null;
 
     for await (const chunk of response) {
@@ -104,7 +130,7 @@ export class AnthropicProvider implements Provider {
           currentToolCall = {
             id: chunk.content_block.id ?? '',
             name: chunk.content_block.name ?? '',
-            arguments: {},
+            argumentsText: '',
           };
           currentToolCallId = chunk.content_block.id ?? '';
         }
@@ -113,12 +139,7 @@ export class AnthropicProvider implements Provider {
           yield { type: 'content', text: chunk.delta.text };
         } else if (chunk.delta?.type === 'input_json_delta' && chunk.delta.partial_json) {
           if (currentToolCall) {
-            try {
-              const partial = JSON.parse(chunk.delta.partial_json);
-              currentToolCall.arguments = { ...currentToolCall.arguments, ...partial };
-            } catch {
-              // Ignore partial JSON parse errors
-            }
+            currentToolCall.argumentsText += chunk.delta.partial_json;
           }
         }
       } else if (chunk.type === 'content_block_stop') {
@@ -128,7 +149,7 @@ export class AnthropicProvider implements Provider {
             toolCall: {
               id: currentToolCallId,
               name: currentToolCall.name ?? '',
-              arguments: currentToolCall.arguments ?? {},
+              arguments: parseJsonObject(currentToolCall.argumentsText),
             },
           };
           currentToolCall = null;
@@ -150,17 +171,64 @@ export class AnthropicProvider implements Provider {
     }
   }
 
-  private formatMessages(messages: readonly Message[]): { system: string; chatMessages: Array<{ role: string; content: string }> } {
+  /**
+   * Convert the neutral message history into Anthropic's wire format.
+   *
+   * Anthropic requires tool calls to be replayed as `tool_use` content blocks
+   * on the assistant turn, and tool results as `tool_result` blocks on the
+   * following user turn. Plain text roles lose that pairing, so the blocks
+   * are rebuilt here.
+   */
+  private formatMessages(messages: readonly Message[]): {
+    system: string;
+    chatMessages: AnthropicMessage[];
+  } {
     let system = '';
-    const chatMessages: Array<{ role: string; content: string }> = [];
+    const chatMessages: AnthropicMessage[] = [];
 
     for (const m of messages) {
       if (m.role === 'system') {
-        system += m.content + '\n';
-      } else {
-        const role = m.role === 'user' ? 'user' : 'assistant';
-        chatMessages.push({ role, content: m.content });
+        system += `${m.content}\n`;
+        continue;
       }
+
+      if (m.role === 'tool') {
+        // Tool results are sent as a user turn holding `tool_result` blocks.
+        const block: AnthropicContentBlock = {
+          type: 'tool_result',
+          tool_use_id: m.toolCallId ?? '',
+          content: m.content,
+        };
+        const previous = chatMessages.at(-1);
+        if (previous?.role === 'user' && Array.isArray(previous.content)) {
+          previous.content.push(block);
+        } else {
+          chatMessages.push({ role: 'user', content: [block] });
+        }
+        continue;
+      }
+
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        const blocks: AnthropicContentBlock[] = [];
+        if (m.content) {
+          blocks.push({ type: 'text', text: m.content });
+        }
+        for (const call of m.toolCalls) {
+          blocks.push({
+            type: 'tool_use',
+            id: call.id,
+            name: call.name,
+            input: call.arguments,
+          });
+        }
+        chatMessages.push({ role: 'assistant', content: blocks });
+        continue;
+      }
+
+      chatMessages.push({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: m.content,
+      });
     }
 
     return { system: system.trim(), chatMessages };
@@ -200,7 +268,10 @@ export class AnthropicProvider implements Provider {
     }
   }
 
-  private async postStream(endpoint: string, body: Record<string, unknown>): Promise<AsyncIterable<any>> {
+  private async postStream(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<AsyncIterable<any>> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
@@ -281,18 +352,24 @@ export class AnthropicProvider implements Provider {
       }
     }
 
-    const stopReason = response.stop_reason === 'end_turn' ? 'end_turn'
-      : response.stop_reason === 'max_tokens' ? 'max_tokens'
-      : response.stop_reason === 'tool_use' ? 'tool_use'
-      : 'error';
+    const stopReason =
+      response.stop_reason === 'end_turn'
+        ? 'end_turn'
+        : response.stop_reason === 'max_tokens'
+          ? 'max_tokens'
+          : response.stop_reason === 'tool_use'
+            ? 'tool_use'
+            : 'error';
 
     return {
       content,
       toolCalls,
-      usage: response.usage ? {
-        inputTokens: response.usage.input_tokens ?? 0,
-        outputTokens: response.usage.output_tokens ?? 0,
-      } : undefined,
+      usage: response.usage
+        ? {
+            inputTokens: response.usage.input_tokens ?? 0,
+            outputTokens: response.usage.output_tokens ?? 0,
+          }
+        : undefined,
       stopReason,
       model: model as any,
     };

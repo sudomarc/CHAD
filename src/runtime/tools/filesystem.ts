@@ -2,11 +2,11 @@
  * Filesystem tools: Read, Write, Edit, MultiEdit, List, Glob, Grep.
  */
 
-import { readFile, writeFile, stat, readdir } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { glob } from 'glob';
 import { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, type ToolContext, resolveWithin, WorkspaceEscapeError } from './base.js';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
+import { BaseTool, resolveWithin } from './base.js';
 
 // ============================================================================
 // Read Tool
@@ -30,11 +30,18 @@ export class ReadTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof ReadSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof ReadSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const filePath = resolveWithin(context.workspaceRoot, args.path);
     const stats = await stat(filePath);
     if (!stats.isFile()) {
-      return { toolCallId: '' as ToolCallId, name: this.spec.name, error: `Not a file: ${args.path}` };
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Not a file: ${args.path}`,
+      };
     }
 
     const content = await readFile(filePath, 'utf-8');
@@ -69,7 +76,10 @@ export class WriteTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof WriteSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof WriteSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const filePath = resolveWithin(context.workspaceRoot, args.path);
     await writeFile(filePath, args.content, { mode: args.mode ?? 0o644 });
     return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Written ${args.path}` };
@@ -99,7 +109,10 @@ export class EditTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof EditSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof EditSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const filePath = resolveWithin(context.workspaceRoot, args.path);
     const content = await readFile(filePath, 'utf-8');
 
@@ -156,7 +169,10 @@ export class MultiEditTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof MultiEditSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof MultiEditSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const filePath = resolveWithin(context.workspaceRoot, args.path);
     let content = await readFile(filePath, 'utf-8');
 
@@ -177,7 +193,11 @@ export class MultiEditTool extends BaseTool {
     }
 
     await writeFile(filePath, content, 'utf-8');
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Applied ${args.edits.length} edits to ${args.path}` };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: `Applied ${args.edits.length} edits to ${args.path}`,
+    };
   }
 }
 
@@ -201,17 +221,30 @@ export class ListTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof ListSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof ListSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const dirPath = resolveWithin(context.workspaceRoot, args.path);
     const stats = await stat(dirPath);
     if (!stats.isDirectory()) {
-      return { toolCallId: '' as ToolCallId, name: this.spec.name, error: `Not a directory: ${args.path}` };
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Not a directory: ${args.path}`,
+      };
     }
 
     const entries = await readdir(dirPath, { withFileTypes: true });
-    const sorted = entries.sort((a, b) => (a.isDirectory() === b.isDirectory() ? 0 : a.isDirectory() ? -1 : 1));
-    const lines = sorted.map(e => e.name + (e.isDirectory() ? '/' : ''));
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: lines.join('\n') || '(empty)' };
+    const sorted = entries.sort((a, b) =>
+      a.isDirectory() === b.isDirectory() ? 0 : a.isDirectory() ? -1 : 1
+    );
+    const lines = sorted.map((e) => e.name + (e.isDirectory() ? '/' : ''));
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: lines.join('\n') || '(empty)',
+    };
   }
 }
 
@@ -236,7 +269,10 @@ export class GlobTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof GlobSchema>, context: { workspaceRoot: string }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GlobSchema>,
+    context: { workspaceRoot: string }
+  ): Promise<ToolResult> {
     const basePath = resolveWithin(context.workspaceRoot, args.path);
     const matches = await glob(args.pattern, {
       cwd: basePath,
@@ -245,7 +281,11 @@ export class GlobTool extends BaseTool {
       dot: false,
     });
     const sorted = matches.sort();
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: sorted.join('\n') || '(no matches)' };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: sorted.join('\n') || '(no matches)',
+    };
   }
 }
 
@@ -272,7 +312,14 @@ export class GrepTool extends BaseTool {
     });
   }
 
-  protected async execute(args: z.infer<typeof GrepSchema>, context: { readonly workspaceRoot: string; readonly sessionId?: string; readonly abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GrepSchema>,
+    context: {
+      readonly workspaceRoot: string;
+      readonly sessionId?: string;
+      readonly abortSignal: AbortSignal;
+    }
+  ): Promise<ToolResult> {
     const searchPath = resolveWithin(context.workspaceRoot, args.path);
     const stats = await stat(searchPath);
     const regex = new RegExp(args.pattern);
@@ -296,7 +343,7 @@ export class GrepTool extends BaseTool {
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i]!;
           if (regex.test(line)) {
-            const relPath = file.replace(context.workspaceRoot! + '/', '');
+            const relPath = file.replace(`${context.workspaceRoot!}/`, '');
             matches.push(`${relPath}:${i + 1}:${lines[i]}`);
             if (matches.length >= 200) break;
           }

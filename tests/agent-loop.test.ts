@@ -1,0 +1,529 @@
+/**
+ * Agent loop behaviour: streaming, permission prompts and message history.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { Task } from '../src/domain/contracts.js';
+import type { Message, ToolCallId, ToolResult } from '../src/domain/contracts.js';
+import type { RuntimeEvent } from '../src/domain/events.js';
+import type { ModelResponse, Provider, StreamChunk, ToolSchema } from '../src/gateway/contracts.js';
+import { AgentLoop } from '../src/runtime/loop.js';
+import { ConfiguredPermissionPolicy } from '../src/runtime/permissions/policy.js';
+import { DEFAULT_SANDBOX_POLICY } from '../src/runtime/permissions/sandbox.js';
+import { BaseTool, ToolRegistry } from '../src/runtime/tools/base.js';
+import type { ToolContext } from '../src/runtime/tools/base.js';
+
+// ============================================================================
+// Test doubles
+// ============================================================================
+
+class EchoTool extends BaseTool {
+  constructor() {
+    super({
+      name: 'echo',
+      description: 'Echo the given text',
+      inputSchema: z.object({ text: z.string() }),
+      risk: 'read',
+      permission: 'ask',
+      timeoutSeconds: 5,
+    });
+  }
+
+  protected async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+    const { text } = args as { text: string };
+    return { toolCallId: '' as ToolCallId, name: 'echo', output: text };
+  }
+}
+
+/** Provider that replays a scripted list of responses. */
+class ScriptedProvider implements Provider {
+  readonly name = 'scripted';
+  readonly calls: Message[][] = [];
+
+  constructor(private readonly script: ModelResponse[]) {}
+
+  capabilitiesFor() {
+    return {
+      model: 'scripted-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(_model: string, messages: readonly Message[], _tools: readonly ToolSchema[]) {
+    this.calls.push([...messages]);
+    const next = this.script.shift();
+    if (!next) {
+      throw new Error('ScriptedProvider ran out of responses');
+    }
+    return next;
+  }
+
+  async *streamRequest(
+    _model: string,
+    messages: readonly Message[],
+    _tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
+    this.calls.push([...messages]);
+    const next = this.script.shift();
+    if (!next) {
+      throw new Error('ScriptedProvider ran out of responses');
+    }
+
+    const words = next.content.split(' ');
+    for (const [index, word] of words.entries()) {
+      yield { type: 'content', text: index < words.length - 1 ? `${word} ` : word };
+    }
+    for (const toolCall of next.toolCalls) {
+      yield { type: 'tool_call', toolCall };
+    }
+  }
+}
+
+function response(content: string, toolCalls: ModelResponse['toolCalls'] = []): ModelResponse {
+  return {
+    content,
+    toolCalls,
+    stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
+    model: 'scripted-model',
+  };
+}
+
+function createRegistry(): ToolRegistry {
+  const registry = new ToolRegistry();
+  registry.register(new EchoTool());
+  return registry;
+}
+
+const limits = {
+  maxIterations: 5,
+  maxRequests: 10,
+  maxToolCalls: 10,
+  maxWallClockSeconds: 30,
+  maxOutputBytes: 10_000,
+};
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+describe('AgentLoop streaming', () => {
+  it('emits stream chunks and stores the final answer', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([response('hello streaming world')]);
+    const task = new Task('task-stream', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(events.filter((event) => event.type === 'model_stream_chunk')).toHaveLength(3);
+
+    const assistant = task.messages.find((message) => message.role === 'assistant');
+    expect(assistant?.content).toBe('hello streaming world');
+  });
+
+  it('falls back to the non streaming API when streaming is disabled', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([response('plain answer')]);
+    const task = new Task('task-plain', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+  });
+});
+
+describe('AgentLoop permissions', () => {
+  const toolCall = {
+    id: 'call-1' as ToolCallId,
+    name: 'echo',
+    arguments: { text: 'hello' },
+  };
+
+  it('executes the tool when the user allows it', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([response('calling echo', [toolCall]), response('done')]);
+    const task = new Task('task-allow', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async () => 'allow',
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(report.toolCalls).toBe(1);
+    expect(events.some((event) => event.type === 'permission_required')).toBe(true);
+
+    const toolMessage = task.messages.find((message) => message.role === 'tool');
+    expect(toolMessage?.content).toBe('hello');
+  });
+
+  it('reports the denial to the model when the user refuses', async () => {
+    const provider = new ScriptedProvider([
+      response('calling echo', [toolCall]),
+      response('understood'),
+    ]);
+    const task = new Task('task-deny', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async () => 'deny',
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    // The call was requested (and therefore budgeted) but never executed.
+    expect(report.toolCalls).toBe(1);
+    expect(report.actions.some((action) => action.kind === 'tool_call')).toBe(false);
+
+    const toolMessage = task.messages.find((message) => message.role === 'tool');
+    expect(toolMessage?.content).toBe('Permission denied by user');
+  });
+
+  it('fails closed when an ask decision has no interactive resolver', async () => {
+    const provider = new ScriptedProvider([response('calling echo', [toolCall])]);
+    const task = new Task('task-no-resolver', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('waiting_for_permission');
+    expect(report.status).toBe('waiting_for_permission');
+  });
+
+  it('keeps a policy denial as a waiting outcome', async () => {
+    const provider = new ScriptedProvider([response('calling echo', [toolCall])]);
+    const task = new Task('task-policy-deny', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'deny' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('waiting_for_permission');
+  });
+});
+
+describe('AgentLoop message history', () => {
+  it('records the assistant tool call before its tool result', async () => {
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'hi' } },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-history', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    await loop.run();
+
+    const roles = task.messages.map((message) => message.role);
+    const assistantIndex = roles.indexOf('assistant');
+    const toolIndex = roles.indexOf('tool');
+
+    expect(assistantIndex).toBeGreaterThanOrEqual(0);
+    expect(toolIndex).toBeGreaterThan(assistantIndex);
+    expect(task.messages[assistantIndex]?.toolCalls?.[0]?.name).toBe('echo');
+  });
+
+  it('starts the conversation with the system prompt then the user turn', async () => {
+    const provider = new ScriptedProvider([response('hello')]);
+    const task = new Task('task-order', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    await loop.run();
+
+    // Providers reject a request whose first non-system message is not from
+    // the user, so the order is part of the contract.
+    expect(task.messages[0]?.role).toBe('system');
+    expect(task.messages[1]?.role).toBe('user');
+    expect(task.messages[1]?.content).toBe('say hello');
+  });
+
+  it('keeps a supplied conversation between the system prompt and the new turn', async () => {
+    const provider = new ScriptedProvider([response('second answer')]);
+    const task = new Task('task-continue', 'second question');
+    task.messages = [
+      { id: 'm1', role: 'user', content: 'first question' },
+      { id: 'm2', role: 'assistant', content: 'first answer' },
+    ];
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    await loop.run();
+
+    expect(task.messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+    expect(task.messages[3]?.content).toBe('second question');
+  });
+});
+
+describe('AgentLoop tool events', () => {
+  it('stamps the tool result with the id of the call that produced it', async () => {
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-42' as ToolCallId, name: 'echo', arguments: { text: 'hello' } },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-call-id', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+    });
+
+    await loop.run();
+
+    const result = task.results[0];
+    expect(result?.toolCallId).toBe('call-42');
+    expect(result?.name).toBe('echo');
+  });
+
+  it('carries the tool output in the completion event', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'hello' } },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-output', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const completed = events.find((event) => event.type === 'tool_completed');
+    expect(completed).toMatchObject({
+      type: 'tool_completed',
+      payload: { tool: 'echo', ok: true, output: 'hello', outputLength: 5 },
+    });
+  });
+
+  it('truncates the tool output carried by the event', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'x'.repeat(9000) } },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-long-output', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const completed = events.find((event) => event.type === 'tool_completed');
+    if (completed?.type !== 'tool_completed') {
+      throw new Error('expected a tool_completed event');
+    }
+    expect(completed.payload.output?.length).toBe(4000);
+    expect(completed.payload.outputLength).toBe(9000);
+  });
+
+  it('reports an interactive permission request before the tool runs', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'hello' } },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-permission-event', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async () => 'allow',
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const permission = events.find((event) => event.type === 'permission_required');
+    expect(permission).toMatchObject({
+      type: 'permission_required',
+      payload: { tool: 'echo', decision: 'ask' },
+    });
+  });
+
+  it('reports a policy denial as a denial', async () => {
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        { id: 'call-1' as ToolCallId, name: 'echo', arguments: { text: 'hello' } },
+      ]),
+    ]);
+    const task = new Task('task-policy-deny-event', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'deny' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const permission = events.find((event) => event.type === 'permission_required');
+    expect(permission).toMatchObject({
+      type: 'permission_required',
+      payload: { tool: 'echo', decision: 'deny' },
+    });
+  });
+});

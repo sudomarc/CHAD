@@ -4,19 +4,19 @@
 
 CHAD nécessite Python 3.11 ou supérieur. Le paquet Debian est architecture indépendante (`Architecture: all`) et utilise l'interpréteur système `/usr/bin/python3`.
 
-Le dépôt APT actuellement publié ne fournit qu'un index **amd64**. Vérifie ton architecture et ta version de Python :
+Le dépôt APT signé prend en charge **amd64** et **i386**. Le paquet reste indépendant de l'architecture (`Architecture: all`) ; CHAD nécessite Python 3.11+ sur les deux plateformes. Vérifie ton architecture et ta version de Python :
 
 ```bash
 dpkg --print-architecture
 python3 --version
 ```
 
-- `amd64` : tu peux utiliser le dépôt APT signé si APT voit une version candidate de `chad`.
-- `i386` ou une autre architecture : utilise le paquet Debian direct, sous réserve d'avoir Python 3.11+.
+- `amd64` ou `i386` : tu peux utiliser le dépôt APT signé si APT voit une version candidate de `chad`.
+- Toute autre architecture : utilise le paquet Debian direct, sous réserve d'avoir Python 3.11+.
 
-## Debian / Ubuntu — dépôt APT signé (amd64)
+## Debian / Ubuntu — dépôt APT signé (amd64 et i386)
 
-C'est la méthode à privilégier sur les systèmes `amd64` lorsque le paquet apparaît bien dans l'index APT. Elle permet de recevoir les mises à jour avec le gestionnaire de paquets.
+C'est la méthode à privilégier sur les systèmes `amd64` et `i386` lorsque le paquet apparaît bien dans l'index APT. Elle permet de recevoir les mises à jour avec le gestionnaire de paquets.
 
 ### 1. Importer la clé et ajouter le dépôt
 
@@ -25,7 +25,7 @@ sudo install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://sudomarc.github.io/CHAD/apt/KEY.asc \
   | sudo gpg --dearmor --yes -o /usr/share/keyrings/chad-archive-keyring.gpg
 
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
+echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
   | sudo tee /etc/apt/sources.list.d/chad.list
 ```
 
@@ -62,7 +62,7 @@ sudo apt remove chad
 
 ## Paquet Debian direct — solution de secours
 
-Utilise cette méthode si ton architecture n'est pas `amd64`, ou si APT ne présente aucune version candidate pour CHAD.
+Utilise cette méthode si ton architecture n'est ni `amd64` ni `i386`, ou si APT ne présente aucune version candidate pour CHAD.
 
 1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et relève la version affichée.
 2. Remplace `0.1.3` ci-dessous par cette version, puis télécharge et installe le paquet :
@@ -168,8 +168,8 @@ grep -Rns 'sudomarc.github.io/CHAD' \
   /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
 ```
 
-- Si l'architecture native n'est pas `amd64`, utilise le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
-- Si l'architecture est `amd64` mais que `Candidate` vaut `(none)`, force le renouvellement des seuls index CHAD puis vérifie à nouveau :
+- Si l'architecture native n'est ni `amd64` ni `i386`, utilise le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
+- Si l'architecture est `amd64` ou `i386` mais que `Candidate` vaut `(none)`, force le renouvellement des seuls index CHAD puis vérifie à nouveau :
 
 ```bash
 sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD*

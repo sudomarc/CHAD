@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10151b">
-  <meta name="description" content="CHAD — agent de développement local-first. Guide d'installation Debian, Ubuntu et Python.">
+  <meta name="description" content="CHAD — agent de développement local-first. Installation sécurisée via dépôt APT signé sur Debian et Ubuntu, amd64 et arm64.">
+  <link rel="canonical" href="https://sudomarc.github.io/CHAD/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="CHAD — Agent de développement local-first">
+  <meta property="og:description" content="Installe CHAD via le dépôt APT signé sur Debian et Ubuntu.">
+  <meta property="og:url" content="https://sudomarc.github.io/CHAD/">
   <title>CHAD — Installer l'agent de développement</title>
   <style>
     :root {
@@ -114,6 +119,10 @@
             <div>chad __CHAD_VERSION__</div>
             <div><span>$</span> chad --help</div>
             <div>Usage: chad [options] {run,tui}</div>
+          </div>
+          <div class="step">
+            <span class="step-label">Après avoir configuré le dépôt APT officiel</span>
+            <div class="command">sudo apt install chad<button class="copy" data-copy="sudo apt install chad">Copier</button></div>
           </div>
         </aside>
       </div>
@@ -276,6 +285,11 @@
 
     <footer>
       CHAD · Local-first software engineering agent · Version __CHAD_VERSION__
+      <div class="links" style="margin-top:10px">
+        <a href="https://github.com/sudomarc/CHAD">Code source</a>
+        <a href="https://github.com/sudomarc/CHAD/security/policy">Politique de sécurité</a>
+        <a href="https://github.com/sudomarc/CHAD/releases">Historique des versions</a>
+      </div>
     </footer>
   </div>
   <script>

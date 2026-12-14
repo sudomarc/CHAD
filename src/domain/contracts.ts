@@ -287,7 +287,7 @@ export class PermissionDeniedError extends ChadError {
 }
 
 export class CancellationError extends ChadError {
-  constructor(message: string = 'Operation cancelled') {
+  constructor(message = 'Operation cancelled') {
     super(message, 'CANCELLED');
     this.name = 'CancellationError';
   }
@@ -312,7 +312,7 @@ export class ValidationError extends ChadError {
 // Utility Functions
 // ============================================================================
 
-export function newId(prefix: string = 'msg'): string {
+export function newId(prefix = 'msg'): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
 }
 

@@ -14,9 +14,6 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SUPPORTED_ARCHITECTURES = ("amd64", "i386")
-
-
 def run(command: list[str]) -> str:
     result = subprocess.run(command, check=True, capture_output=True, text=True)
     return result.stdout
@@ -32,8 +29,22 @@ def build_repository(package: Path, output: Path, version: str) -> None:
         capture_output=True,
         text=True,
     ).stdout.splitlines()
-    if metadata != ["Package: chad", f"Version: {version}", "Architecture: all"]:
+    if (
+        len(metadata) != 3
+        or metadata[0] != "Package: chad"
+        or metadata[1] != f"Version: {version}"
+    ):
         raise RuntimeError(f"Package metadata does not match requested release: {metadata!r}")
+    package_architecture = metadata[2].removeprefix("Architecture: ").strip()
+    architectures_by_package = {
+        "all": ("amd64", "i386"),
+        "amd64": ("amd64",),
+    }
+    supported_architectures = architectures_by_package.get(package_architecture)
+    if supported_architectures is None:
+        raise RuntimeError(
+            f"Unsupported CHAD Debian package architecture: {package_architecture}"
+        )
     if not private_key:
         raise RuntimeError("CHAD_APT_GPG_PRIVATE_KEY is not configured.")
 
@@ -52,7 +63,7 @@ def build_repository(package: Path, output: Path, version: str) -> None:
     # Packages are relative to the repository URL. Architecture-independent
     # packages (Architecture: all) are indexed for each supported client arch.
     files: list[Path] = []
-    for architecture in SUPPORTED_ARCHITECTURES:
+    for architecture in supported_architectures:
         index_dir = distribution / "main" / f"binary-{architecture}"
         index_dir.mkdir(parents=True, exist_ok=True)
         scanned = subprocess.run(
@@ -71,6 +82,13 @@ def build_repository(package: Path, output: Path, version: str) -> None:
             ) as zipped:
                 shutil.copyfileobj(source, zipped)
         files.extend((packages_path, compressed_path))
+    index_parent = distribution / "main"
+    index_parent.mkdir(parents=True, exist_ok=True)
+    allowed_indexes = {f"binary-{arch}" for arch in supported_architectures}
+    for stale_index in index_parent.glob("binary-*"):
+        if stale_index.name not in allowed_indexes:
+            shutil.rmtree(stale_index)
+
     hashes = []
     for path in files:
         # Release index paths are relative to the directory containing Release.
@@ -83,7 +101,7 @@ def build_repository(package: Path, output: Path, version: str) -> None:
         "Label: CHAD\n"
         "Suite: stable\n"
         "Codename: stable\n"
-        f"Architectures: {' '.join(SUPPORTED_ARCHITECTURES)}\n"
+        f"Architectures: {' '.join(supported_architectures)}\n"
         "Components: main\n"
         "Description: CHAD signed APT repository\n"
         f"Date: {datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')}\n"

@@ -9,6 +9,7 @@ import { DefaultDenyPolicy } from '../runtime/permissions/policy.js';
 import { DEFAULT_SANDBOX_POLICY } from '../runtime/permissions/sandbox.js';
 import { AgentLoop, DEFAULT_LOOP_LIMITS } from '../runtime/loop.js';
 import { getProviderRegistry, FakeProvider } from '../gateway/registry.js';
+import type { Provider, ModelName } from '../gateway/contracts.js';
 import { getSessionStore } from '../runtime/sessions/store.js';
 import { Task } from '../domain/contracts.js';
 import { __version__ } from './version.js';
@@ -139,7 +140,17 @@ program.parseAsync(process.argv).catch(() => {});
 // Command Implementations
 // ============================================================================
 
-async function runTask(taskDescription: string, options: any): Promise<void> {
+interface RunCommandOptions {
+  workspace: string;
+  config?: string;
+  provider?: string;
+  model?: string;
+  maxIterations: string;
+  maxRequests: string;
+  maxToolCalls: string;
+}
+
+async function runTask(taskDescription: string, options: RunCommandOptions): Promise<void> {
   const config = await loadConfig({
     workspaceRoot: options.workspace,
     configPath: options.config,
@@ -150,12 +161,12 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
 
   // Build provider
   const providerName = options.provider ?? config.provider ?? 'fake';
-  let provider;
+  let provider: Provider;
   if (providerName === 'fake') {
     provider = new FakeProvider();
   } else {
     const registry = getProviderRegistry();
-    provider = registry.createFromConfig({ provider: providerName as any, apiKey: process.env[`${providerName.toUpperCase()}_API_KEY`] });
+    provider = registry.createFromConfig({ provider: providerName, apiKey: process.env[`${providerName.toUpperCase()}_API_KEY`] });
   }
 
   // Build limits
@@ -175,7 +186,7 @@ async function runTask(taskDescription: string, options: any): Promise<void> {
     task,
     provider,
     registry,
-    model: (options.model ?? config.model) as any,
+    model: (options.model ?? config.model) as ModelName,
     policy: new DefaultDenyPolicy(),
     sandboxPolicy: DEFAULT_SANDBOX_POLICY,
     limits,

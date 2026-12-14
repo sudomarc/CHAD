@@ -23,14 +23,25 @@ function parseArgs(argv: string[]): BuildArgs {
   };
 
   for (let index = 0; index < argv.length; index += 1) {
-    const current = argv[index];
-    if (current === '--outfile') {
-      args.outfile = argv[index + 1] ?? args.outfile;
-      index += 1;
-    } else if (current === '--target') {
-      args.target = argv[index + 1];
-      index += 1;
-    } else if (current === '--minify') {
+    const current = argv[index] ?? '';
+
+    // Both forms are accepted: `--outfile path` and `--outfile=path`. The
+    // second one is the form the shell produces for `--outfile="$path"`.
+    const separator = current.indexOf('=');
+    const option = separator === -1 ? current : current.slice(0, separator);
+    const inlineValue = separator === -1 ? undefined : current.slice(separator + 1);
+
+    if (option === '--outfile') {
+      args.outfile = inlineValue ?? argv[index + 1] ?? args.outfile;
+      if (inlineValue === undefined) {
+        index += 1;
+      }
+    } else if (option === '--target') {
+      args.target = inlineValue ?? argv[index + 1];
+      if (inlineValue === undefined) {
+        index += 1;
+      }
+    } else if (option === '--minify') {
       args.minify = true;
     }
   }

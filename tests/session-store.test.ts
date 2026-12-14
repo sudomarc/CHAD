@@ -234,6 +234,58 @@ describe('SessionStore redaction', () => {
     expect(command).toContain('[REDACTED]');
   });
 
+  it('does not keep a secret in an argument that is named', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret-field', 'a task that calls a tool');
+    store.saveTask(task, sessionId);
+
+    // The value does not look like a secret: the name of the field says
+    // that it is one.
+    store.saveMessage(task.id, {
+      id: 'm-field',
+      role: 'assistant',
+      content: 'calling the tool',
+      toolCalls: [
+        {
+          id: 'call-field' as ToolCallId,
+          name: 'write',
+          arguments: { path: 'a.txt', password: '*REDACTED_SECRET_ASSIGNMENT*' },
+        },
+      ],
+    });
+
+    const restored = store.getTask(task.id);
+    const arguments_ = restored?.messages[0]?.toolCalls?.[0]?.arguments;
+    expect(arguments_?.password).toBe('[REDACTED]');
+    expect(arguments_?.path).toBe('a.txt');
+  });
+
+  it('does not keep a secret in a JSON text of an argument', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret-json', 'a task that writes a file');
+    store.saveTask(task, sessionId);
+
+    // The content of the file is JSON: the name of the field is between
+    // quotes.
+    store.saveMessage(task.id, {
+      id: 'm-json',
+      role: 'assistant',
+      content: 'writing the file',
+      toolCalls: [
+        {
+          id: 'call-json' as ToolCallId,
+          name: 'write',
+          arguments: { path: 'a.json', content: '{"password":"a very secret word"}' },
+        },
+      ],
+    });
+
+    const restored = store.getTask(task.id);
+    const content = restored?.messages[0]?.toolCalls?.[0]?.arguments.content;
+    expect(content).not.toContain('a very secret word');
+    expect(content).toContain('[REDACTED]');
+  });
+
   it('does not keep a secret in the description of a task', () => {
     const sessionId = store.createSession();
     const task = new Task(

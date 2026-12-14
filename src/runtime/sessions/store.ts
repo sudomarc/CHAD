@@ -19,7 +19,7 @@ import type {
   ToolResult,
 } from '../../domain/contracts.js';
 import type { RuntimeEvent } from '../../domain/events.js';
-import { redactSecrets } from '../../security/redaction.js';
+import { redactSecrets, redactValue } from '../../security/redaction.js';
 import { type SqliteDatabase, openSqliteDatabase } from './sqlite.js';
 
 const _ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
@@ -389,7 +389,7 @@ export class SessionStore {
         taskId,
         event.type,
         event.timestamp.toISOString(),
-        JSON.stringify(redactPayload(storablePayload(event)))
+        JSON.stringify(redactValue(storablePayload(event)))
       );
   }
 
@@ -550,31 +550,6 @@ function storablePayload(event: RuntimeEvent): unknown {
 }
 
 /**
- * Redact the text of a payload.
- *
- * The payload of an event is a tree of values: every string it holds is
- * redacted, so a key that a tool printed cannot reach the database through
- * an event.
- */
-function redactPayload(payload: unknown): unknown {
-  if (typeof payload === 'string') {
-    return redactSecrets(payload);
-  }
-
-  if (Array.isArray(payload)) {
-    return payload.map((item) => redactPayload(item));
-  }
-
-  if (payload && typeof payload === 'object') {
-    return Object.fromEntries(
-      Object.entries(payload).map(([key, value]) => [key, redactPayload(value)])
-    );
-  }
-
-  return payload;
-}
-
-/**
  * Redact the arguments of the calls of tools.
  *
  * The arguments are the words of the model: a key can be in them, for
@@ -591,7 +566,7 @@ function redactToolCalls(toolCalls: readonly ToolCall[]): ToolCall[] {
 
 /** Redact the strings of the arguments of a call of tool. */
 function redactArguments(arguments_: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  const redacted = redactPayload(arguments_);
+  const redacted = redactValue(arguments_);
   if (redacted && typeof redacted === 'object' && !Array.isArray(redacted)) {
     return redacted as Record<string, unknown>;
   }

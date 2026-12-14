@@ -204,10 +204,15 @@ peut contenir la clé.
 
 ### Où sont les sessions, et comment les supprimer
 
-La base des sessions est un fichier SQLite : `.chad/sessions.db` à la racine
-du workspace (le chemin exact est affiché par `/config`). Elle contient les
-tâches, les messages et les résultats des appels d'outils ; les événements du
-runtime y ont leur place aussi.
+La base des sessions est un fichier SQLite : `.chad/sessions.db`, dans le
+répertoire courant du processus. Elle contient les tâches, les messages et
+les résultats des appels d'outils ; les événements du runtime y ont leur
+place aussi.
+
+Le chemin est résolu depuis le répertoire courant, et non depuis le
+workspace : `chad --workspace /chemin/B run ...` lancé depuis `/chemin/A`
+écrit dans `/chemin/A/.chad/sessions.db`. Le chemin exact de la base
+ouverte est affiché par `/config` : c'est ce chemin qu'il faut effacer.
 
 Rien n'y est chiffré : le fichier est une base SQLite ordinaire, il est donc
 aussi lisible par les autres outils du poste. Les valeurs qui ressemblent à
@@ -218,8 +223,8 @@ un secret (une clé nommée, un jeton, un mot de passe) sont remplacées par
 La base n'est jamais purgée automatiquement. Pour effacer l'historique :
 
 ```bash
-chad session delete <id>   # une session et ses tâches
-rm -rf .chad               # toutes les sessions du workspace
+chad session delete <id> --yes   # une session et ses tâches
+rm -rf .chad                     # toutes les sessions du répertoire courant
 ```
 
 Le dossier `.chad` est un état local : il ne doit pas être committe. Le dépôt

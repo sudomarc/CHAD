@@ -84,6 +84,34 @@ class ToolCallingProvider implements Provider {
   }
 }
 
+/** Provider that never answers: the turn stays open until it is cancelled. */
+class StallingProvider implements Provider {
+  readonly name = 'stalling';
+
+  capabilitiesFor() {
+    return {
+      model: 'stalling-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: false,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    // The request never settles: only the cancellation ends the turn.
+    await new Promise(() => undefined);
+    throw new Error('unreachable');
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    await new Promise(() => undefined);
+  }
+}
+
 async function waitForFrame(
   lastFrame: () => string | undefined,
   predicate: (frame: string) => boolean,
@@ -290,6 +318,32 @@ describe('TuiApp', () => {
       value.includes('Permission denied by user')
     );
     expect(frame).toContain('Permission denied by user');
+  });
+
+  it('cancels a running turn when the user presses escape', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="stalling"
+        model="stalling-model"
+        createProvider={() => new StallingProvider()}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('wait for me');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    // The turn owns the input while it runs.
+    await waitForFrame(lastFrame, (value) => value.includes('Working…'));
+
+    stdin.write('\u001b');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Task cancelled'));
+    expect(frame).toContain('Task cancelled');
+    // The input belongs to the user again.
+    expect(frame).not.toContain('Working…');
   });
 
   it('reports a provider that cannot be initialised instead of using the fake model', async () => {

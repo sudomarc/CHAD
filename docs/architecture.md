@@ -1,7 +1,7 @@
 # Architecture
 
 ## Goals
-CHAD is a local-first coding agent with a TUI, a Python orchestration layer, interchangeable model providers, repository tools, and explicit security policy. The architecture must work across repositories without assuming a particular language or framework.
+CHAD is a local-first coding agent with a TUI, a TypeScript/Node.js orchestration layer, interchangeable model providers, repository tools, and explicit security policy. The architecture must work across repositories without assuming a particular language or framework.
 
 ## High-level components
 1. **CLI/bootstrap:** process startup, configuration, workspace selection, lifecycle.
@@ -17,8 +17,8 @@ CHAD is a local-first coding agent with a TUI, a Python orchestration layer, int
 ## Dependency direction
 Presentation -> application/runtime interfaces -> domain contracts. Provider adapters and tool implementations depend on contracts, not the other way around. The runtime must not import TUI implementation details. Provider adapters must not own session state or tool policy.
 
-## Python/Rust boundary
-Python is the default implementation language. Rust components must expose a small, typed, versioned boundary and remain optional where practical. Use PyO3/maturin only when an actual native extension is justified. Do not create a Rust workspace solely to satisfy the hybrid-language decision.
+## TypeScript/Rust boundary
+TypeScript/Node.js is the production implementation language, with Bun preferred for development and standalone builds. Python is limited to repository-maintenance scripts (APT metadata/signing and site rendering) and the temporary legacy compatibility test harness; it is not part of the installed application. Rust components must expose a small, typed, versioned boundary and remain optional where practical. Do not create a Rust workspace solely to satisfy a language decision.
 
 ## Runtime events
 The runtime emits typed events such as user message accepted, model request started, tool requested, permission required, tool completed, iteration completed, and task finished/failed/cancelled. The TUI renders these events but does not determine their meaning or policy.

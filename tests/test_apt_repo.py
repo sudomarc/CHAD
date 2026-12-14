@@ -1,9 +1,10 @@
-"""Integration tests for signed APT repository generation."""
+"""Integration tests for a signed, architecture-specific APT repository."""
 
 from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,12 +16,24 @@ DEB_BUILDER = ROOT / "scripts" / "build_deb.py"
 APT_BUILDER = ROOT / "scripts" / "build_apt_repo.py"
 
 
+def fake_elf(machine: int) -> bytes:
+    header = bytearray(64)
+    header[:4] = bytes((0x7F, 0x45, 0x4C, 0x46))
+    header[4] = 2
+    header[5] = 1
+    header[6] = 1
+    header[16:18] = struct.pack("<H", 2)
+    header[18:20] = struct.pack("<H", machine)
+    header[20:24] = struct.pack("<I", 1)
+    return bytes(header)
+
+
 @unittest.skipUnless(
     all(shutil.which(command) for command in ("dpkg-deb", "dpkg-scanpackages", "gpg")),
     "dpkg and GnuPG packaging tools are required",
 )
 class AptRepositoryTests(unittest.TestCase):
-    def test_builds_and_verifies_signed_repository(self) -> None:
+    def test_builds_and_verifies_amd64_and_arm64_indexes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             gpg_home = root / "test-gnupg"
@@ -53,28 +66,34 @@ class AptRepositoryTests(unittest.TestCase):
             ).stdout
             self.assertIn("BEGIN PGP PRIVATE KEY BLOCK", private_key)
 
+            packages = []
+            for architecture, machine in (("amd64", 62), ("arm64", 183)):
+                binary = root / f"chad-{architecture}"
+                binary.write_bytes(fake_elf(machine))
+                binary.chmod(0o755)
+                subprocess.run(
+                    [
+                        sys.executable, str(DEB_BUILDER),
+                        "--binary", str(binary),
+                        "--architecture", architecture,
+                        "--output", str(root / "downloads"),
+                        "--root", str(ROOT),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                packages.append(root / "downloads" / f"chad_0.2.0~dev_{architecture}.deb")
+
             output = root / "public"
-            downloads = output / "downloads"
-            package_build = subprocess.run(
-                [
-                    sys.executable, str(DEB_BUILDER),
-                    "--version", "0.4.1",
-                    "--output", str(downloads),
-                    "--root", str(ROOT),
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(package_build.returncode, 0, f"Package build failed:\n{package_build.stdout}\n{package_build.stderr}")
-            package = downloads / "chad_0.4.1_all.deb"
             env = dict(os.environ)
             env["CHAD_APT_GPG_PRIVATE_KEY"] = private_key
             subprocess.run(
                 [
                     sys.executable, str(APT_BUILDER),
-                    "--package", str(package),
-                    "--version", "0.4.1",
+                    "--package", str(packages[0]),
+                    "--package", str(packages[1]),
+                    "--version", "0.2.0~dev",
                     "--output", str(output),
                 ],
                 env=env,
@@ -84,23 +103,40 @@ class AptRepositoryTests(unittest.TestCase):
             )
 
             repo = output / "apt"
-            packages_index = repo / "dists/stable/main/binary-amd64/Packages"
-            self.assertIn("Package: chad", packages_index.read_text(encoding="utf-8"))
-            self.assertIn("Architecture: all", packages_index.read_text(encoding="utf-8"))
-            self.assertTrue((repo / "dists/stable/main/binary-amd64/Packages.gz").is_file())
-            self.assertTrue((repo / "dists/stable/Release").is_file())
-            release_content = (repo / "dists/stable/Release").read_text(encoding="utf-8")
-            release_hashes = release_content.split("SHA256:\n", 1)[1].splitlines()
+            release = (repo / "dists/stable/Release").read_text(encoding="utf-8")
+            self.assertIn("Architectures: amd64 arm64\n", release)
+            self.assertNotIn("i386", release)
+            for architecture in ("amd64", "arm64"):
+                with self.subTest(architecture=architecture):
+                    index_dir = repo / "dists" / "stable" / "main" / f"binary-{architecture}"
+                    index = (index_dir / "Packages").read_text(encoding="utf-8")
+                    self.assertIn("Package: chad", index)
+                    self.assertIn("Version: 0.2.0~dev", index)
+                    self.assertIn(f"Architecture: {architecture}", index)
+                    self.assertIn(
+                        f"Filename: pool/main/c/chad/chad_0.2.0~dev_{architecture}.deb",
+                        index,
+                    )
+                    self.assertTrue((index_dir / "Packages.gz").is_file())
+
+            release_hashes = release.split("SHA256:\n", 1)[1].splitlines()
             indexed_paths = {
                 line.split()[-1] for line in release_hashes if line.strip()
             }
             self.assertEqual(
                 indexed_paths,
-                {"main/binary-amd64/Packages", "main/binary-amd64/Packages.gz"},
+                {
+                    f"main/binary-{architecture}/{index_name}"
+                    for architecture in ("amd64", "arm64")
+                    for index_name in ("Packages", "Packages.gz")
+                },
             )
             self.assertTrue((repo / "dists/stable/Release.gpg").is_file())
             self.assertTrue((repo / "dists/stable/InRelease").is_file())
-            self.assertIn("BEGIN PGP PUBLIC KEY BLOCK", (repo / "KEY.asc").read_text(encoding="ascii"))
+            self.assertIn(
+                "BEGIN PGP PUBLIC KEY BLOCK",
+                (repo / "KEY.asc").read_text(encoding="ascii"),
+            )
 
 
 if __name__ == "__main__":

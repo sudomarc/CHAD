@@ -1,4 +1,4 @@
-"""Tests for rendering the installation website."""
+"""Tests for installation-site rendering from the canonical TypeScript version."""
 
 from __future__ import annotations
 
@@ -12,67 +12,65 @@ ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "scripts" / "render_site.py"
 
 
-class SiteRenderTests(unittest.TestCase):
-    def test_renders_version_and_only_advertises_available_installers(self) -> None:
+class InstallationSiteTests(unittest.TestCase):
+    def render(self, output: Path, apt_enabled: str = "true") -> str:
+        subprocess.run(
+            [
+                sys.executable, str(RENDERER),
+                "--version", "0.2.0-dev",
+                "--apt-enabled", apt_enabled,
+                "--output", str(output),
+                "--root", str(ROOT),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return (output / "index.html").read_text(encoding="utf-8")
+
+    def test_renders_canonical_version_and_architecture_downloads(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "public"
             downloads = output / "downloads"
             downloads.mkdir(parents=True)
-            (downloads / "chad_1.2.3_all.deb").write_bytes(b"test package")
-            subprocess.run(
-                [
-                    sys.executable, str(RENDERER),
-                    "--version", "1.2.3",
-                    "--apt-enabled", "true",
-                    "--output", str(output),
-                    "--root", str(ROOT),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            html = (output / "index.html").read_text(encoding="utf-8")
-            self.assertTrue((output / ".nojekyll").is_file())
-            self.assertIn('const CHAD_VERSION = "1.2.3";', html)
-            self.assertIn("const aptEnabled = true;", html)
-            self.assertIn("const packageAvailable = true;", html)
-            self.assertIn("chad_1.2.3_all.deb", html)
-            self.assertNotIn("__CHAD_VERSION__", html)
-            self.assertNotIn("__APT_ENABLED__", html)
+            (downloads / "chad_0.2.0~dev_amd64.deb").write_bytes(b"amd64")
+            (downloads / "chad_0.2.0~dev_arm64.deb").write_bytes(b"arm64")
+            rendered = self.render(output)
+            self.assertIn('const CHAD_VERSION = "0.2.0-dev";', rendered)
+            self.assertIn("chad_0.2.0~dev_amd64.deb", rendered)
+            self.assertIn("chad_0.2.0~dev_arm64.deb", rendered)
+            self.assertIn("const aptEnabled = true;", rendered)
+            self.assertIn("const packageAvailable = true;", rendered)
+            self.assertNotIn("__CHAD_", rendered)
+            self.assertIn("sudo apt install chad", rendered)
+            self.assertIn("https://sudomarc.github.io/CHAD/", rendered)
+            self.assertNotIn("Guide d'installation Debian, Ubuntu et Python", rendered)
 
-            # Signed APT is preferred on amd64 only when a candidate exists;
-            # the direct .deb remains visible as a fallback.
-            self.assertLess(html.index('id="apt-card"'), html.index('id="deb-card"'))
-            self.assertIn("dpkg --print-architecture", html)
-            self.assertIn("apt-cache policy chad", html)
-            self.assertIn("Candidate", html)
-            self.assertIn("Architecture: all", html)
-            self.assertIn("Unable to locate package chad", html)
-            self.assertIn("sudo apt install chad", html)
-            self.assertIn("sudo apt update && sudo apt upgrade chad", html)
-            self.assertIn("aptEnabled = true;", html)
-            self.assertNotIn("TUI optionnel", html)
-
-    def test_renders_without_apt_or_download_artifact(self) -> None:
+    def test_downloads_remain_hidden_when_an_architecture_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "public"
-            subprocess.run(
+            downloads = output / "downloads"
+            downloads.mkdir(parents=True)
+            (downloads / "chad_0.2.0~dev_amd64.deb").write_bytes(b"amd64")
+            rendered = self.render(output, apt_enabled="false")
+            self.assertIn("const packageAvailable = false;", rendered)
+
+    def test_rejects_version_drift_from_package_json(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run(
                 [
                     sys.executable, str(RENDERER),
-                    "--version", "0.1.0",
+                    "--version", "0.1.3",
                     "--apt-enabled", "false",
-                    "--output", str(output),
+                    "--output", temp,
                     "--root", str(ROOT),
                 ],
-                check=True,
+                check=False,
                 capture_output=True,
                 text=True,
             )
-            html = (output / "index.html").read_text(encoding="utf-8")
-            self.assertTrue((output / ".nojekyll").is_file())
-            self.assertIn("const aptEnabled = false;", html)
-            self.assertIn("const packageAvailable = false;", html)
-            self.assertIn('id="deb-card"', html)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("differs from package.json", result.stderr)
 
 
 if __name__ == "__main__":

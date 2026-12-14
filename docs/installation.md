@@ -119,7 +119,7 @@ Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un 
 
 Le fournisseur et le modèle sélectionnés sont écrits dans `chad.toml` pour les prochains `chad run`. La TUI exécute l'agent : les tours sont envoyés au fournisseur choisi et les appels d'outils demandent une permission.
 
-Sans fournisseur configuré, CHAD utilise son fournisseur fictif de test. Pour appeler un vrai modèle, choisis le fournisseur dans la TUI ou configure un fournisseur dans `chad.toml`, puis fournis la clé API. Ne stocke jamais de clé API dans le dépôt.
+Sans fournisseur explicitement configuré, CHAD utilise son fournisseur fictif déterministe de test. Pour appeler un vrai modèle, choisis le fournisseur dans la TUI ou configure un fournisseur dans `chad.toml`, puis fournis la clé API. Ne committe jamais une clé API et ne la partage pas dans un dépôt ou un journal.
 
 ## Ta clé API dans l'interface
 
@@ -211,7 +211,7 @@ Les erreurs provenant d'un autre dépôt (par exemple un dépôt tiers inaccessi
 
 - **Python trop ancien :** CHAD exige Python 3.11+. Vérifie avec `python3 --version`.
 - **Signature APT invalide :** vérifie que la clé `KEY.asc` provient du site officiel et que l'horloge système est correcte.
-- **Commande `chad tui` indisponible :** installe Textual avec `pipx inject chad "textual>=8.0"`.
+- **Commande `chad tui` indisponible :** le paquet Debian contient l'exécutable TypeScript complet, l'interface terminale est incluse. Vérifie que le paquet installé est bien celui de CHAD (`chad --version`).
 - **Le modèle ne répond pas comme attendu :** vérifie le fournisseur, l'identifiant du modèle et la variable d'environnement de la clé API.
 
 Ne désactive jamais la vérification des signatures, n'utilise pas `trusted=yes` et n'ajoute pas de dépôt non signé.

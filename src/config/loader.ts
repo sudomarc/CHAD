@@ -135,12 +135,12 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Resol
     workspaceRoot,
     provider: tomlConfig.provider,
     model: tomlConfig.model,
-    maxIterations: tomlConfig.maxIterations ?? DEFAULT_CONFIG.maxIterations!,
-    maxRequests: tomlConfig.maxRequests ?? DEFAULT_CONFIG.maxRequests!,
-    maxToolCalls: tomlConfig.maxToolCalls ?? DEFAULT_CONFIG.maxToolCalls!,
-    maxWallClockSeconds: tomlConfig.maxWallClockSeconds ?? DEFAULT_CONFIG.maxWallClockSeconds!,
-    maxOutputBytes: tomlConfig.maxOutputBytes ?? DEFAULT_CONFIG.maxOutputBytes!,
-    logLevel: tomlConfig.logLevel ?? DEFAULT_CONFIG.logLevel!,
+    maxIterations: tomlConfig.maxIterations ?? DEFAULT_CONFIG.maxIterations,
+    maxRequests: tomlConfig.maxRequests ?? DEFAULT_CONFIG.maxRequests,
+    maxToolCalls: tomlConfig.maxToolCalls ?? DEFAULT_CONFIG.maxToolCalls,
+    maxWallClockSeconds: tomlConfig.maxWallClockSeconds ?? DEFAULT_CONFIG.maxWallClockSeconds,
+    maxOutputBytes: tomlConfig.maxOutputBytes ?? DEFAULT_CONFIG.maxOutputBytes,
+    logLevel: tomlConfig.logLevel ?? DEFAULT_CONFIG.logLevel,
   };
 
   return {

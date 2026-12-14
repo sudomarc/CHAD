@@ -206,7 +206,8 @@ peut contenir la clé.
 
 La base des sessions est un fichier SQLite : `.chad/sessions.db` à la racine
 du workspace (le chemin exact est affiché par `/config`). Elle contient les
-tâches, les messages, les résultats des appels d'outils et les événements.
+tâches, les messages et les résultats des appels d'outils ; les événements du
+runtime y ont leur place aussi.
 
 Rien n'y est chiffré : le fichier est une base SQLite ordinaire, il est donc
 aussi lisible par les autres outils du poste. Les valeurs qui ressemblent à

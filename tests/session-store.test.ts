@@ -210,6 +210,43 @@ describe('SessionStore redaction', () => {
     expect(payload).toContain('[REDACTED]');
   });
 
+  it('does not keep a secret in the arguments of a call of tool', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret-arguments', 'a task that calls a tool');
+    store.saveTask(task, sessionId);
+
+    store.saveMessage(task.id, {
+      id: 'm-arguments',
+      role: 'assistant',
+      content: 'calling the tool',
+      toolCalls: [
+        {
+          id: 'call-arguments' as ToolCallId,
+          name: 'shell',
+          arguments: { command: 'export KEY=sk-abcdefghijklmnopqrstuvwxyz012345' },
+        },
+      ],
+    });
+
+    const restored = store.getTask(task.id);
+    const command = restored?.messages[0]?.toolCalls?.[0]?.arguments.command;
+    expect(command).not.toContain('sk-abcdefghijklmnopqrstuvwxyz012345');
+    expect(command).toContain('[REDACTED]');
+  });
+
+  it('does not keep a secret in the description of a task', () => {
+    const sessionId = store.createSession();
+    const task = new Task(
+      'task-secret-description',
+      'the key is api_key=sk-abcdefghijklmnopqrstuvwxyz012345'
+    );
+    store.saveTask(task, sessionId);
+
+    const restored = store.getTask(task.id);
+    expect(restored?.description).not.toContain('sk-abcdefghijklmnopqrstuvwxyz012345');
+    expect(restored?.description).toContain('[REDACTED]');
+  });
+
   it('does not keep the content of a changed file in an event', () => {
     const sessionId = store.createSession();
     const task = new Task('task-diff-event', 'a task that changed a file');

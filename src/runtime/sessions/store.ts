@@ -338,11 +338,13 @@ export class SessionStore {
       .run(
         task.id,
         sessionId,
-        task.description,
+        // The description of a task is the request of the user: it can hold
+        // a key that was pasted in it.
+        redactSecrets(task.description),
         task.status,
         provider ?? null,
         model ?? null,
-        task.error ?? null,
+        task.error ? redactSecrets(task.error) : null,
         task.createdAt.toISOString(),
         now
       );
@@ -425,7 +427,7 @@ export class SessionStore {
         redactSecrets(message.content),
         message.toolCallId ?? null,
         message.toolCalls && message.toolCalls.length > 0
-          ? JSON.stringify(message.toolCalls)
+          ? JSON.stringify(redactToolCalls(message.toolCalls))
           : null,
         message.id,
         nowIso()
@@ -570,4 +572,29 @@ function redactPayload(payload: unknown): unknown {
   }
 
   return payload;
+}
+
+/**
+ * Redact the arguments of the calls of tools.
+ *
+ * The arguments are the words of the model: a key can be in them, for
+ * example in the command of a shell or in the content of a file to write.
+ * They are part of the history of the session, so they are redacted like
+ * the rest of the text.
+ */
+function redactToolCalls(toolCalls: readonly ToolCall[]): ToolCall[] {
+  return toolCalls.map((call) => ({
+    ...call,
+    arguments: redactArguments(call.arguments),
+  }));
+}
+
+/** Redact the strings of the arguments of a call of tool. */
+function redactArguments(arguments_: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const redacted = redactPayload(arguments_);
+  if (redacted && typeof redacted === 'object' && !Array.isArray(redacted)) {
+    return redacted as Record<string, unknown>;
+  }
+
+  return {};
 }

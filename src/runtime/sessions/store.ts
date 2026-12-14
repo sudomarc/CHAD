@@ -19,6 +19,7 @@ import type {
   ToolResult,
 } from '../../domain/contracts.js';
 import type { RuntimeEvent } from '../../domain/events.js';
+import { redactSecrets } from '../../security/redaction.js';
 import { type SqliteDatabase, openSqliteDatabase } from './sqlite.js';
 
 const _ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
@@ -382,7 +383,12 @@ export class SessionStore {
   appendEvent(taskId: TaskId, event: RuntimeEvent): void {
     this.db
       .prepare('INSERT INTO events (task_id, type, timestamp, payload) VALUES (?, ?, ?, ?)')
-      .run(taskId, event.type, event.timestamp.toISOString(), JSON.stringify(event.payload));
+      .run(
+        taskId,
+        event.type,
+        event.timestamp.toISOString(),
+        JSON.stringify(redactPayload(storablePayload(event)))
+      );
   }
 
   getEvents(taskId: TaskId): RuntimeEvent[] {
@@ -413,7 +419,10 @@ export class SessionStore {
       .run(
         taskId,
         message.role,
-        message.content,
+        // The content is redacted before it is written: a key that a tool
+        // or a provider printed must not stay in the history of the
+        // session.
+        redactSecrets(message.content),
         message.toolCallId ?? null,
         message.toolCalls && message.toolCalls.length > 0
           ? JSON.stringify(message.toolCalls)
@@ -457,8 +466,10 @@ export class SessionStore {
         taskId,
         result.toolCallId,
         result.name,
-        result.output ?? null,
-        result.error ?? null,
+        // The output of a tool can hold a key: it is redacted before it is
+        // written.
+        result.output ? redactSecrets(result.output) : null,
+        result.error ? redactSecrets(result.error) : null,
         nowIso()
       );
   }
@@ -512,4 +523,51 @@ export function getSessionStore(dbPath?: string): SessionStore {
 
 export function setSessionStore(store: SessionStore): void {
   globalStore = store;
+}
+
+// ============================================================================
+// Redaction
+// ============================================================================
+
+/**
+ * The payload of an event, without the change of a file tool.
+ *
+ * The change carries the content of a file before and after the edit: it
+ * belongs to the interface, not to the history of the session. The file is
+ * in the workspace, and a copy of it in the database would be a copy of the
+ * secrets of the workspace.
+ */
+function storablePayload(event: RuntimeEvent): unknown {
+  const payload = event.payload as unknown as Record<string, unknown>;
+  if (!('diff' in payload)) {
+    return payload;
+  }
+
+  const { diff: _diff, ...rest } = payload;
+  return rest;
+}
+
+/**
+ * Redact the text of a payload.
+ *
+ * The payload of an event is a tree of values: every string it holds is
+ * redacted, so a key that a tool printed cannot reach the database through
+ * an event.
+ */
+function redactPayload(payload: unknown): unknown {
+  if (typeof payload === 'string') {
+    return redactSecrets(payload);
+  }
+
+  if (Array.isArray(payload)) {
+    return payload.map((item) => redactPayload(item));
+  }
+
+  if (payload && typeof payload === 'object') {
+    return Object.fromEntries(
+      Object.entries(payload).map(([key, value]) => [key, redactPayload(value)])
+    );
+  }
+
+  return payload;
 }

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Task } from '../src/domain/contracts.js';
-import type { SessionId } from '../src/domain/contracts.js';
+import type { SessionId, ToolCallId } from '../src/domain/contracts.js';
+import type { RuntimeEvent } from '../src/domain/events.js';
 import { openSqliteDatabase } from '../src/runtime/sessions/sqlite.js';
 import { SessionStore } from '../src/runtime/sessions/store.js';
 
@@ -154,6 +155,82 @@ describe('SessionStore tasks', () => {
     store.saveTask(task, sessionId);
 
     expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('SessionStore redaction', () => {
+  it('does not keep a secret in the messages', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret', 'a task that holds a key');
+    store.saveTask(task, sessionId);
+
+    store.saveMessage(task.id, {
+      id: 'm-secret',
+      role: 'tool',
+      content: 'the key is api_key=sk-abcdefghijklmnopqrstuvwxyz012345',
+    });
+
+    const restored = store.getTask(task.id);
+    const content = restored?.messages[0]?.content ?? '';
+    expect(content).not.toContain('sk-abcdefghijklmnopqrstuvwxyz012345');
+    expect(content).toContain('[REDACTED]');
+  });
+
+  it('does not keep a secret in the output of a tool', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret-output', 'a task that prints a key');
+    store.saveTask(task, sessionId);
+
+    store.saveToolResult(task.id, {
+      toolCallId: 'call-secret' as ToolCallId,
+      name: 'shell',
+      output: 'export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz012345',
+    });
+
+    const restored = store.getTask(task.id);
+    const output = restored?.results[0]?.output ?? '';
+    expect(output).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz012345');
+    expect(output).toContain('[REDACTED]');
+  });
+
+  it('does not keep a secret in an event', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-secret-event', 'a task with an event');
+    store.saveTask(task, sessionId);
+
+    store.appendEvent(task.id, {
+      type: 'model_stream_chunk',
+      timestamp: new Date('2026-01-01T00:00:00.000Z'),
+      payload: { text: 'the key is password=hunter2hunter2' },
+    });
+
+    const event = store.getEvents(task.id)[0];
+    const payload = JSON.stringify(event?.payload ?? {});
+    expect(payload).not.toContain('hunter2hunter2');
+    expect(payload).toContain('[REDACTED]');
+  });
+
+  it('does not keep the content of a changed file in an event', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-diff-event', 'a task that changed a file');
+    store.saveTask(task, sessionId);
+
+    // The change of a file tool carries the content of the file before and
+    // after the edit: it belongs to the interface, not to the history.
+    store.appendEvent(task.id, {
+      type: 'tool_completed',
+      timestamp: new Date('2026-01-01T00:00:00.000Z'),
+      payload: {
+        name: 'write',
+        ok: true,
+        durationMs: 1,
+        diff: { path: 'a.txt', before: 'the secret of the file', after: 'the secret too' },
+      },
+    } as unknown as RuntimeEvent);
+
+    const payload = JSON.stringify(store.getEvents(task.id)[0]?.payload ?? {});
+    expect(payload).not.toContain('the secret of the file');
+    expect(payload).not.toContain('diff');
   });
 });
 

@@ -202,6 +202,28 @@ abîmé, l'interface affiche le chemin du fichier et te demande de le
 réparer ou de le supprimer — le message n'affiche jamais son contenu, car il
 peut contenir la clé.
 
+### Où sont les sessions, et comment les supprimer
+
+La base des sessions est un fichier SQLite : `.chad/sessions.db` à la racine
+du workspace (le chemin exact est affiché par `/config`). Elle contient les
+tâches, les messages, les résultats des appels d'outils et les événements.
+
+Rien n'y est chiffré : le fichier est une base SQLite ordinaire, il est donc
+aussi lisible par les autres outils du poste. Les valeurs qui ressemblent à
+un secret (une clé nommée, un jeton, un mot de passe) sont remplacées par
+`[REDACTED]` avant d'être écrites, mais le reste de la conversation est
+écrit tel quel.
+
+La base n'est jamais purgée automatiquement. Pour effacer l'historique :
+
+```bash
+chad session delete <id>   # une session et ses tâches
+rm -rf .chad               # toutes les sessions du workspace
+```
+
+Le dossier `.chad` est un état local : il ne doit pas être committe. Le dépôt
+de CHAD l'ignore déjà (`.chad/*.db`).
+
 ## Configuration d'un fournisseur
 
 Exemple de fichier `chad.toml` placé à la racine du workspace :

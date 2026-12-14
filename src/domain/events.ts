@@ -8,7 +8,6 @@ import type {
   ToolCallId,
   TaskReport,
   TaskStatus,
-  LoopOutcome,
   ProviderName,
   ModelName,
 } from './contracts.js';

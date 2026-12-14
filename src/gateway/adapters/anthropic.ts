@@ -3,6 +3,7 @@
  */
 
 import type { Message, ToolCallId } from '../../domain/contracts.js';
+import { redact } from '../../security/redaction.js';
 import type {
   ModelResponse,
   Provider,
@@ -271,7 +272,7 @@ export class AnthropicProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`Anthropic API error (${response.status}): ${errorText}`);
       }
 
@@ -308,7 +309,7 @@ export class AnthropicProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`Anthropic API error (${response.status}): ${errorText}`);
       }
 

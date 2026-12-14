@@ -3,6 +3,7 @@
  */
 
 import type { Message } from '../../domain/contracts.js';
+import { redact } from '../../security/redaction.js';
 import type {
   ModelResponse,
   Provider,
@@ -196,7 +197,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`${this.name} API error (${response.status}): ${errorText}`);
       }
 
@@ -232,7 +233,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`${this.name} API error (${response.status}): ${errorText}`);
       }
 

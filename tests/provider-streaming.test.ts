@@ -38,6 +38,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('the error of a provider', () => {
+  it('does not repeat the key of the provider', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: 'Incorrect API key provided: sk-test-**cret' },
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-secret' });
+
+    const error = await provider
+      .request('gpt-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain('sk-test');
+    expect((error as Error).message).toContain('[REDACTED]');
+  });
+});
+
 describe('OpenAIProvider streaming', () => {
   it('emits content chunks and raw tool call fragments', async () => {
     const fetchMock = vi.fn(async () =>

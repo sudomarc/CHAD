@@ -59,8 +59,10 @@ export class ShellTool extends BaseTool {
     const cwd = args.cwd
       ? await resolveCanonicalWithin(context.workspaceRoot, args.cwd)
       : await resolveCanonicalWithin(context.workspaceRoot);
-    const command = args.command[0]!;
-    const commandArgs = args.command.slice(1);
+    const [command, ...commandArgs] = args.command;
+    if (!command) {
+      throw new Error('Shell command must include an executable.');
+    }
 
     // Build bwrap command if sandbox enabled
     let fullCommand: string;

@@ -195,8 +195,7 @@ export class MultiEditTool extends BaseTool {
     const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     let content = await readFile(filePath, 'utf-8');
 
-    for (let i = 0; i < args.edits.length; i++) {
-      const edit = args.edits[i]!;
+    for (const [i, edit] of args.edits.entries()) {
       if (!content.includes(edit.oldString)) {
         return {
           toolCallId: '' as ToolCallId,
@@ -399,11 +398,10 @@ export class GrepTool extends BaseTool {
       try {
         const content = await readFile(resolved, 'utf-8');
         const lines = content.split('\n');
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i]!;
-          if (regex.test(line)) {
-            const relPath = file.replace(`${context.workspaceRoot!}/`, '');
-            matches.push(`${relPath}:${i + 1}:${lines[i]}`);
+        for (const [i, line] of lines.entries()) {
+          if (line !== undefined && regex.test(line)) {
+            const relPath = file.replace(`${context.workspaceRoot}/`, '');
+            matches.push(`${relPath}:${i + 1}:${line}`);
             if (matches.length >= 200) break;
           }
         }

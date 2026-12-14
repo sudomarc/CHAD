@@ -83,7 +83,7 @@ export async function retry<T>(
     readonly shouldRetry?: (error: Error) => boolean;
   }
 ): Promise<T> {
-  let lastError: Error;
+  let lastError: Error | undefined;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     try {
       return await fn();
@@ -95,7 +95,7 @@ export async function retry<T>(
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
-  throw lastError!;
+  throw lastError ?? new Error('Retry attempts exhausted without an error.');
 }
 
 // ============================================================================

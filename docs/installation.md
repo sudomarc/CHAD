@@ -2,19 +2,23 @@
 
 ## Compatibilité
 
-CHAD nécessite Python 3.11 ou supérieur. Le paquet Debian est architecture indépendante (`Architecture: all`) et utilise l'interpréteur système `/usr/bin/python3`.
+CHAD est distribué comme un exécutable autonome : le paquet Debian contient le
+binaire compilé et ne demande ni Python ni Bun sur la machine cible.
 
-Le dépôt APT actuellement publié ne fournit qu'un index **amd64**. Vérifie ton architecture et ta version de Python :
+Les paquets publiés sont **spécifiques à l'architecture** : `amd64` et `arm64`.
+Ce sont les deux seules architectures officiellement supportées.
 
 ```bash
 dpkg --print-architecture
-python3 --version
 ```
 
-- `amd64` : tu peux utiliser le dépôt APT signé si APT voit une version candidate de `chad`.
-- `i386` ou une autre architecture : utilise le paquet Debian direct, sous réserve d'avoir Python 3.11+.
+- `amd64` ou `arm64` : utilise le [dépôt APT signé](#debian--ubuntu--dépôt-apt-signé-amd64-arm64),
+  ou le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
+- Une autre architecture (`i386`, `armhf`, …) : CHAD n'est pas publié pour
+  cette architecture, et le compilateur ne cible pas ces processeurs. Ces
+  architectures ne sont pas supportées.
 
-## Debian / Ubuntu — dépôt APT signé (amd64)
+## Debian / Ubuntu — dépôt APT signé (amd64, arm64)
 
 C'est la méthode à privilégier sur les systèmes `amd64` lorsque le paquet apparaît bien dans l'index APT. Elle permet de recevoir les mises à jour avec le gestionnaire de paquets.
 
@@ -25,7 +29,7 @@ sudo install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://sudomarc.github.io/CHAD/apt/KEY.asc \
   | sudo gpg --dearmor --yes -o /usr/share/keyrings/chad-archive-keyring.gpg
 
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
   | sudo tee /etc/apt/sources.list.d/chad.list
 ```
 
@@ -62,15 +66,22 @@ sudo apt remove chad
 
 ## Paquet Debian direct — solution de secours
 
-Utilise cette méthode si ton architecture n'est pas `amd64`, ou si APT ne présente aucune version candidate pour CHAD.
+Utilise cette méthode si APT ne présente aucune version candidate pour CHAD.
 
-1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et relève la version affichée.
-2. Remplace `0.1.3` ci-dessous par cette version, puis télécharge et installe le paquet :
+1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et
+   utilise le lien du paquet de **ton** architecture : le site affiche les
+   fichiers exacts. Attention, la version d'un paquet Debian n'est pas la
+   version SemVer affichée : une préversion comme `0.2.0-dev` est publiée sous
+   le nom `0.2.0~dev`. Le site affiche la version Debian du fichier à
+   télécharger.
+2. Remplace `0.2.0` ci-dessous par la version Debian affichée sur le site,
+   puis télécharge et installe le paquet :
 
 ```bash
-VERSION="0.1.3"
-curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${VERSION}_all.deb"
-sudo apt install "./chad_${VERSION}_all.deb"
+DEB_VERSION="0.2.0"                   # version Debian, par exemple 0.2.0~dev
+ARCH="$(dpkg --print-architecture)"   # amd64 ou arm64
+curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${DEB_VERSION}_${ARCH}.deb"
+sudo apt install "./chad_${DEB_VERSION}_${ARCH}.deb"
 ```
 
 3. Vérifie l'installation :
@@ -82,22 +93,29 @@ chad --help
 
 APT résout les dépendances du fichier local à partir des dépôts Debian configurés. Cette méthode **n'ajoute pas** le dépôt APT de CHAD : pour mettre à jour CHAD, télécharge et installe le nouveau fichier `.deb` publié sur le site.
 
-## Installation depuis les sources avec pipx
+## Installation depuis les sources
 
-Utilise cette méthode pour installer la version présente sur Git et isoler CHAD dans son propre environnement Python. Elle nécessite Python 3.11+.
-
-```bash
-sudo apt update
-sudo apt install pipx python3-venv git
-pipx ensurepath
-pipx install git+https://github.com/sudomarc/CHAD.git
-```
-
-L'interface TUI utilise Textual. Pour installer cette dépendance dans l'environnement pipx :
+Utilise cette méthode pour installer la version présente sur Git. Elle
+nécessite [Bun](https://bun.sh) (le compilateur et le runtime de CHAD) et
+Node.js 22 pour l'outillage.
 
 ```bash
-pipx inject chad "textual>=8.0"
+git clone https://github.com/sudomarc/CHAD.git
+cd CHAD
+bun install
+bun run build          # produit l'exécutable autonome ./chad
 ```
+
+Le binaire est alors dans le répertoire courant. Pour l'utiliser, soit
+appelle-le avec son chemin, soit installe-le dans un répertoire du `PATH` :
+
+```bash
+sudo install -m 0755 chad /usr/local/bin/chad
+chad --version
+```
+
+L'exécutable compilé est autonome : il n'a besoin ni de Python, ni de Bun, ni
+de Node.js sur la machine où il est installé.
 
 ## Premières commandes
 
@@ -109,9 +127,9 @@ chad tui
 
 Dans la TUI, utilise :
 
-- `/provider` : ouvre la liste interactive des fournisseurs disponibles. La liste indique le fournisseur courant et si une clé est déjà enregistrée pour chacun.
+- `/provider` : ouvre la liste interactive des fournisseurs disponibles. La liste indique le fournisseur courant et l'origine de la clé de chacun : l'environnement, le fichier enregistré, ou aucune.
 - `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : sélectionne directement un fournisseur.
-- `/models` : parcourt le catalogue du fournisseur courant et affiche le prix (`FREE`, `PAID`, `UNKNOWN`) et la prise en charge des appels d'outils.
+- `/models` : parcourt le catalogue du fournisseur courant et affiche le nom de chaque modèle et sa catégorie de prix (`FREE`, `PAID`, `UNKNOWN`).
 - `/model <id>` : fixe le modèle manuellement.
 - `/status`, `/clear`, `/help`, `/exit` : état du runtime, effacement de la conversation, aide et quitter.
 
@@ -194,8 +212,10 @@ grep -Rns 'sudomarc.github.io/CHAD' \
   /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
 ```
 
-- Si l'architecture native n'est pas `amd64`, utilise le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
-- Si l'architecture est `amd64` mais que `Candidate` vaut `(none)`, force le renouvellement des seuls index CHAD puis vérifie à nouveau :
+- Si l'architecture native n'est ni `amd64` ni `arm64`, CHAD n'est pas publié
+  pour elle : compile l'exécutable depuis les sources avec
+  [Bun](#installation-depuis-les-sources).
+- Si l'architecture est supportée mais que `Candidate` vaut `(none)`, force le renouvellement des seuls index CHAD puis vérifie à nouveau :
 
 ```bash
 sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD*
@@ -209,7 +229,7 @@ Les erreurs provenant d'un autre dépôt (par exemple un dépôt tiers inaccessi
 
 ### Autres problèmes
 
-- **Python trop ancien :** CHAD exige Python 3.11+. Vérifie avec `python3 --version`.
+- **L'exécutable ne se lance pas :** le paquet Debian contient un binaire natif pour `amd64` ou `arm64` uniquement. Vérifie ton architecture avec `dpkg --print-architecture` et que le paquet installé est bien celui de CHAD (`chad --version`).
 - **Signature APT invalide :** vérifie que la clé `KEY.asc` provient du site officiel et que l'horloge système est correcte.
 - **Commande `chad tui` indisponible :** le paquet Debian contient l'exécutable TypeScript complet, l'interface terminale est incluse. Vérifie que le paquet installé est bien celui de CHAD (`chad --version`).
 - **Le modèle ne répond pas comme attendu :** vérifie le fournisseur, l'identifiant du modèle et la variable d'environnement de la clé API.

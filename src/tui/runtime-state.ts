@@ -6,6 +6,7 @@
  */
 
 import type { LoopLimits } from '../domain/contracts.js';
+import { DEFAULT_LOOP_LIMITS } from '../domain/contracts.js';
 import type { RuntimeEvent } from '../domain/events.js';
 import type { Activity, BudgetState, RuntimeStateSnapshot, TranscriptEntry } from './types.js';
 
@@ -14,14 +15,6 @@ export interface RuntimeStateOptions {
   readonly model?: string;
   readonly limits?: LoopLimits;
 }
-
-const DEFAULT_LIMITS: LoopLimits = {
-  maxIterations: 10,
-  maxRequests: 20,
-  maxToolCalls: 40,
-  maxWallClockSeconds: 600,
-  maxOutputBytes: 1_000_000,
-};
 
 export class RuntimeStateStore {
   private entries: TranscriptEntry[] = [];
@@ -40,7 +33,7 @@ export class RuntimeStateStore {
   constructor(options: RuntimeStateOptions = {}) {
     this.provider = options.provider ?? 'fake';
     this.model = options.model;
-    this.limits = options.limits ?? DEFAULT_LIMITS;
+    this.limits = options.limits ?? DEFAULT_LOOP_LIMITS;
   }
 
   get snapshot(): RuntimeStateSnapshot {

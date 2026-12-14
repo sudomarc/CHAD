@@ -2,7 +2,7 @@
 
 CHAD is a local-first, general-purpose software engineering agent designed to work inside arbitrary local repositories. It combines a TypeScript agent runtime, interactive terminal interface, provider-neutral model gateway, repository-aware tools, and explicit security controls.
 
-**Project status:** active development. The TypeScript CLI, provider gateway, runtime, and tools are being implemented and verified. The Ink TUI is still under active integration; documented commands are limited to the behavior present on the default branch.
+**Project status:** active development. The TypeScript CLI, provider gateway, runtime, tools and Ink TUI are implemented and verified on the default branch.
 
 ## Installation
 
@@ -79,9 +79,11 @@ bun install
 bun run typecheck
 bun run lint
 bun run test
-bun build --compile --outfile chad src/cli/index.ts
+bun run build
 ./chad --version
 ```
+
+`bun run build` uses `scripts/build.ts`: the plain `bun build` cannot resolve `react-devtools-core`, that Ink imports.
 
 The legacy Python compatibility suite is kept temporarily while ADR-0004 parity cleanup is completed. It is not the application runtime or a supported installation method:
 

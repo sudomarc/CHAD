@@ -7,11 +7,12 @@
 
 import { Box, Text, useInput } from 'ink';
 import SelectInput from 'ink-select-input';
+import type { CredentialSource } from '../../config/credentials.js';
 
 export interface ProviderEntry {
   readonly name: string;
-  /** Whether a credential is available for this provider. */
-  readonly hasKey: boolean;
+  /** Where the credential of this provider comes from, if it needs one. */
+  readonly credential: CredentialSource;
   /** Whether the provider is the one currently used. */
   readonly current: boolean;
 }
@@ -71,7 +72,27 @@ function describe(provider: ProviderEntry): string {
   if (provider.current) {
     marks.push('current');
   }
-  marks.push(provider.hasKey ? 'key saved' : 'no key');
+  marks.push(describeCredential(provider.credential));
 
   return `${provider.name} · ${marks.join(' · ')}`;
+}
+
+/**
+ * The label of the credential of a provider.
+ *
+ * A key of the environment is available only while the environment holds it:
+ * the label says where it comes from, so the user does not believe that it
+ * is stored.
+ */
+function describeCredential(source: CredentialSource): string {
+  switch (source) {
+    case 'not-required':
+      return 'no key needed';
+    case 'environment':
+      return 'key in the environment';
+    case 'stored':
+      return 'key saved';
+    default:
+      return 'no key';
+  }
 }

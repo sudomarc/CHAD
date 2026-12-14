@@ -3,6 +3,26 @@
 > **Goal:** Full functional parity + TypeScript architecture in ~12-16 weeks
 > **Principle:** Vertical slices — each phase delivers working end-to-end capability
 
+## Status
+
+The checkboxes below are the plan as it was written. The operational source of
+truth is the set of GitHub issues and pull requests, not this file.
+
+| Phase | State |
+|---|---|
+| Phase 0 — Audit & characterization | Done |
+| Phase 1 — Foundation TypeScript | Done (PR #96) |
+| Phase 2 — Gateway & providers | Done (PR #97) |
+| Phase 3 — Runtime & tools | Done (PR #101) |
+| Phase 4 — CLI & TUI | Done (PR #101); the diff view remains open (#99) |
+| Phase 5 — Context, memory, persistence | In progress; the session commands are open (#100) |
+| Phase 6 — Packaging & distribution | Done for Debian and APT |
+| Phase 7 — Python removal & cleanup | Not started |
+
+The TypeScript implementation is the application. The Python tree in
+`src/chad/` remains only as compatibility material until the parity cleanup is
+completed.
+
 ---
 
 ## Phase 0: Audit & Characterization (Week 1) ✅ *In Progress*

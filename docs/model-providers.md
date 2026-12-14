@@ -97,21 +97,33 @@ CHAD currently sends non-streaming Chat Completions requests. NVIDIA's hosted
 catalog supports streaming too, but CHAD's provider contract currently returns
 completed responses only.
 
-The current TUI is still a standalone shell. Provider configuration is used by
-`chad run`; it does not yet make `chad tui` execute agent tasks.
-
+The terminal interface is an Ink application connected to the agent runtime: the
+provider that is selected in the interface is the one that runs the tasks, and
+the selection is written to `chad.toml` for the subsequent `chad run`
+commands.
 
 ## Interactive model browser
 
-The Textual TUI supports these slash commands:
+The Ink TUI supports these slash commands:
 
-- `/provider` loads the configured provider's catalogue, or NVIDIA NIM by default.
-- `/provider <provider>` loads a specific catalogue.
-- `/provider providers` lists supported catalogue sources.
-- `/provider use <number>` writes the chosen provider/model to the active `chad.toml`.
+- `/provider` opens the interactive list of the providers. The list shows the
+  current provider and where the credential of each of them comes from: the
+  environment, the stored file, or nowhere.
+- `/provider <name>` selects a provider directly, without opening the list.
+- `/models` browses the catalogue of the current provider. Each model is shown
+  with its name and its price category (`FREE`, `PAID`, `UNKNOWN`).
+- `/model <id>` sets a model manually.
+
+When the selected provider has no credential, the interface asks for its API
+key and stores it outside the repository, in `~/.config/chad/credentials.json`
+(mode `0600`). The environment variable of the provider keeps the priority over
+the stored key: a key that comes from the environment is available only while
+the environment holds it, and it is not stored.
 
 Provider model prices are sourced from Models.dev and expressed in USD per million tokens. Models with zero input and output prices are grouped as free; priced models are grouped as paid; missing or partial pricing is grouped as unknown. The catalogue is reference metadata, not a live quote for a user's account or plan.
 
 NVIDIA model IDs are also fetched from the public NIM API Catalog `GET /v1/models` endpoint. Those live IDs are joined with Models.dev price metadata; a live model without a matching price record remains unknown. A zero price for NVIDIA represents a trial/prototyping offer subject to eligibility and limits; production use may require an NVIDIA AI Enterprise license.
 
-The selected provider/model is saved without storing API keys. The current TUI remains a standalone shell; the selection applies to subsequent `chad run` commands.
+The selected provider and model are saved without storing API keys. The provider
+selection also removes the model of the previous provider, in a single write:
+a provider never keeps the model of another one.

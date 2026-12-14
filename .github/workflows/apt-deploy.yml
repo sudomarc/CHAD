@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional release version (MAJOR.MINOR.PATCH; defaults to pyproject.toml)"
+        description: "Must match package.json (defaults to package.json)"
         required: false
         type: string
         default: ""
@@ -20,10 +20,12 @@ concurrency:
 
 jobs:
   build:
-    name: Build package and installation site
-    runs-on: ubuntu-latest
+    name: Build TypeScript Debian package and installation site
+    runs-on: ubuntu-22.04
     outputs:
-      version: ${{ steps.version.outputs.value }}
+      version: ${{ steps.version.outputs.app_version }}
+      deb_version: ${{ steps.version.outputs.deb_version }}
+      package_file: ${{ steps.version.outputs.package_file }}
       apt_enabled: ${{ steps.apt.outputs.enabled }}
     steps:
       - name: Checkout repository
@@ -31,51 +33,84 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Node.js for locked npm dependencies
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
+          node-version: "22"
+          cache: npm
 
-      - name: Install packaging tools
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install locked application dependencies
+        run: npm ci
+
+      - name: Install Debian packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes dpkg-dev gnupg
 
-      - name: Resolve and validate version
+      - name: Type-check and test TypeScript application
+        run: |
+          npx tsc --noEmit
+          bun test
+
+      - name: Resolve and validate application version
         id: version
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="$REQUESTED_VERSION"
-          if [ -z "$VERSION" ]; then
-            VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          fi
-          python -c 'import re,sys; v=sys.argv[1]; sys.exit(0 if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v) else 1)' "$VERSION" || {
-            echo "Invalid version: use MAJOR.MINOR.PATCH." >&2
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          CLI_VERSION="$(node -e "const fs=require('fs'); const s=fs.readFileSync('src/cli/version.ts','utf8'); const m=s.match(/__version__\\s*=\\s*['\"]([^'\"]+)['\"]/); if (!m) process.exit(1); process.stdout.write(m[1]);")"
+          if [ "$APP_VERSION" != "$CLI_VERSION" ]; then
+            echo "package.json ($APP_VERSION) and src/cli/version.ts ($CLI_VERSION) disagree." >&2
             exit 1
-          }
-          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$REQUESTED_VERSION" ] && [ "$REQUESTED_VERSION" != "$APP_VERSION" ]; then
+            echo "Requested version must match package.json ($APP_VERSION)." >&2
+            exit 1
+          fi
+          DEB_VERSION="${APP_VERSION/-/~}"
+          dpkg --compare-versions "$DEB_VERSION" gt "0.1.3"
+          PACKAGE_FILE="chad_${DEB_VERSION}_amd64.deb"
+          {
+            echo "app_version=$APP_VERSION"
+            echo "deb_version=$DEB_VERSION"
+            echo "package_file=$PACKAGE_FILE"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Build Debian package
-        run: |
-          python scripts/build_deb.py --version "${{ steps.version.outputs.value }}" --output public/downloads
-          dpkg-deb --info "public/downloads/chad_${{ steps.version.outputs.value }}_all.deb"
-          dpkg-deb --contents "public/downloads/chad_${{ steps.version.outputs.value }}_all.deb"
-
-      - name: Verify installed package payload
+      - name: Build native TypeScript Debian package
         env:
-          VERSION: ${{ steps.version.outputs.value }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          python scripts/build_typescript_deb.py --version "$APP_VERSION" --output public/downloads
+          PACKAGE="public/downloads/${{ steps.version.outputs.package_file }}"
+          test -s "$PACKAGE"
+          dpkg-deb --info "$PACKAGE"
+          dpkg-deb --contents "$PACKAGE"
+
+      - name: Verify the installed package contains the TypeScript CLI
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          PACKAGE_FILE: ${{ steps.version.outputs.package_file }}
         run: |
           mkdir -p "$RUNNER_TEMP/chad-extracted"
-          dpkg-deb --extract "public/downloads/chad_${VERSION}_all.deb" "$RUNNER_TEMP/chad-extracted"
-          PYTHONPATH="$RUNNER_TEMP/chad-extracted/usr/lib/chad" python -c             'from chad import __version__; from chad.cli import main; assert __version__ == __import__("os").environ["VERSION"]; raise SystemExit(main(["--version"]))'
+          dpkg-deb --extract "public/downloads/$PACKAGE_FILE" "$RUNNER_TEMP/chad-extracted"
+          test -x "$RUNNER_TEMP/chad-extracted/usr/bin/chad"
+          "$RUNNER_TEMP/chad-extracted/usr/bin/chad" --version | grep -Fqx "chad $APP_VERSION"
+          "$RUNNER_TEMP/chad-extracted/usr/bin/chad" --help
+          if find "$RUNNER_TEMP/chad-extracted" -type f -name '*.py' | grep -q .; then
+            echo "Unexpected Python application files in native TypeScript package." >&2
+            exit 1
+          fi
 
       - name: Build signed APT repository when signing key is configured
         id: apt
         env:
           CHAD_APT_GPG_PRIVATE_KEY: ${{ secrets.CHAD_APT_GPG_PRIVATE_KEY }}
           CHAD_APT_GPG_PASSPHRASE: ${{ secrets.CHAD_APT_GPG_PASSPHRASE }}
-          VERSION: ${{ steps.version.outputs.value }}
+          DEB_VERSION: ${{ steps.version.outputs.deb_version }}
+          PACKAGE_FILE: ${{ steps.version.outputs.package_file }}
         run: |
           if [ -z "${CHAD_APT_GPG_PRIVATE_KEY:-}" ]; then
             echo "APT signing key is not configured; publishing the direct .deb installer only."
@@ -83,36 +118,41 @@ jobs:
             exit 0
           fi
           python scripts/build_apt_repo.py \
-            --package "public/downloads/chad_${VERSION}_all.deb" \
-            --version "$VERSION" \
+            --package "public/downloads/$PACKAGE_FILE" \
+            --version "$DEB_VERSION" \
             --output public
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
-      - name: Render installation site
+      - name: Render and validate installation site
         env:
-          VERSION: ${{ steps.version.outputs.value }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          DEB_VERSION: ${{ steps.version.outputs.deb_version }}
+          PACKAGE_FILE: ${{ steps.version.outputs.package_file }}
           APT_ENABLED: ${{ steps.apt.outputs.enabled }}
         run: |
-          python scripts/render_site.py --version "$VERSION" --apt-enabled "$APT_ENABLED" --output public
+          python scripts/render_site.py \
+            --version "$APP_VERSION" \
+            --apt-enabled "$APT_ENABLED" \
+            --package-file "$PACKAGE_FILE" \
+            --output public
           test -s public/index.html
-          test -s "public/downloads/chad_${VERSION}_all.deb"
+          test -s "public/downloads/$PACKAGE_FILE"
+          grep -Fq "const CHAD_VERSION = \"$APP_VERSION\";" public/index.html
+          grep -Fq "$PACKAGE_FILE" public/index.html
           if [ "$APT_ENABLED" = "true" ]; then
             APT_DIR="public/apt"
-            PACKAGE="chad_${VERSION}_all.deb"
+            INDEX="$APT_DIR/dists/stable/main/binary-amd64/Packages"
             test -s "$APT_DIR/KEY.asc"
             test -s "$APT_DIR/dists/stable/InRelease"
             test -s "$APT_DIR/dists/stable/Release.gpg"
-            test -s "$APT_DIR/pool/main/c/chad/$PACKAGE"
-            grep -Fqx "Architectures: amd64 i386" "$APT_DIR/dists/stable/Release"
-            for ARCH in amd64 i386; do
-              INDEX="$APT_DIR/dists/stable/main/binary-$ARCH/Packages"
-              test -s "$INDEX"
-              test -s "$INDEX.gz"
-              grep -Fqx "Package: chad" "$INDEX"
-              grep -Fqx "Version: $VERSION" "$INDEX"
-              grep -Fqx "Architecture: all" "$INDEX"
-              grep -Fqx "Filename: pool/main/c/chad/$PACKAGE" "$INDEX"
-            done
+            test -s "$INDEX"
+            test -s "$INDEX.gz"
+            test ! -e "$APT_DIR/dists/stable/main/binary-i386/Packages"
+            grep -Fqx "Architectures: amd64" "$APT_DIR/dists/stable/Release"
+            grep -Fqx "Package: chad" "$INDEX"
+            grep -Fqx "Version: $DEB_VERSION" "$INDEX"
+            grep -Fqx "Architecture: amd64" "$INDEX"
+            grep -Fqx "Filename: pool/main/c/chad/$PACKAGE_FILE" "$INDEX"
           fi
 
       - name: Upload Pages artifact

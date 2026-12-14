@@ -83,7 +83,10 @@ La version source est définie dans `package.json`. Pour un pré-release, le sé
 
 ```bash
 VERSION="0.2.0-dev"
-DEB_VERSION="${VERSION/-/~}"
+DEB_VERSION="${VERSION%%-*}"
+if [[ "$VERSION" == *-* ]]; then
+  DEB_VERSION="${VERSION%%-*}~${VERSION#*-}"
+fi
 ARCH="$(dpkg --print-architecture)"
 
 case "$ARCH" in

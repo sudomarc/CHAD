@@ -245,6 +245,7 @@ export class RuntimeStateStore {
               output: event.payload.output,
               error: event.payload.error,
               durationMs: event.payload.durationMs,
+              diff: event.payload.diff,
             };
           }
         }

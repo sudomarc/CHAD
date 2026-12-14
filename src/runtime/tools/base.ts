@@ -150,7 +150,7 @@ function isInside(root: string, candidate: string): boolean {
 }
 
 /** Whether an error means "the file does not exist". */
-function isMissingFileError(error: unknown): boolean {
+export function isMissingFileError(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
   );

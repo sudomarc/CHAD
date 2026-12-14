@@ -151,6 +151,8 @@ export function TuiApp({
   >();
   /** True while the workspace of the tools is being changed. */
   const [changingWorkspace, setChangingWorkspace] = useState(false);
+  /** Whether the changes of the file tools are shown in the transcript. */
+  const [showDiffs, setShowDiffs] = useState(false);
 
   const registry = useMemo(
     () => createDefaultToolRegistry(activeWorkspaceRoot, DEFAULT_SANDBOX_POLICY),
@@ -972,6 +974,17 @@ export function TuiApp({
     { isActive: busy && !modalOpen }
   );
 
+  // Ctrl+D opens or closes the changes of the file tools. The input ignores
+  // the control characters, so the shortcut does not type anything.
+  useInput(
+    (input, key) => {
+      if (key.ctrl && input === 'd') {
+        setShowDiffs((previous) => !previous);
+      }
+    },
+    { isActive: !modalOpen }
+  );
+
   // ==========================================================================
   // Render
   // ==========================================================================
@@ -979,7 +992,7 @@ export function TuiApp({
   return (
     <Box flexDirection="column">
       <Box flexDirection="column" flexGrow={1}>
-        <Transcript entries={snapshot.entries} />
+        <Transcript entries={snapshot.entries} showDiffs={showDiffs} />
       </Box>
 
       {pendingPermission ? (

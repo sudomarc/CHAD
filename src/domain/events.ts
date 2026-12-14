@@ -10,6 +10,7 @@ import type {
   TaskReport,
   TaskStatus,
   ToolCallId,
+  ToolDiff,
 } from './contracts.js';
 
 // ============================================================================
@@ -86,6 +87,8 @@ export interface ToolCompletedPayload {
   readonly output?: string;
   /** Full length of the tool output, in characters. */
   readonly outputLength?: number;
+  /** The change the tool made to a file, when it made one. */
+  readonly diff?: ToolDiff;
   readonly durationMs: number;
 }
 

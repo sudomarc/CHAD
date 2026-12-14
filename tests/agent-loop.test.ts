@@ -86,8 +86,33 @@ class ScriptedProvider implements Provider {
   }
 }
 
-/** Provider that streams a tool call with malformed JSON arguments. */
-class MalformedArgumentsProvider implements Provider {
+/** Tool that changes a file and carries the change in its result. */
+class WriteToolDouble extends BaseTool {
+  constructor() {
+    super({
+      name: 'write',
+      description: 'Write a file',
+      inputSchema: z.object({ path: z.string(), content: z.string() }),
+      risk: 'write',
+      permission: 'ask',
+      timeoutSeconds: 5,
+    });
+  }
+
+  protected async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
+    const { path, content } = args as { path: string; content: string };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: 'write',
+      output: `Written ${path}`,
+      diff: { path, before: 'one\n', after: content },
+    };
+  }
+}
+
+/** Provider that streams a tool call with malformed JSON arguments. */ class MalformedArgumentsProvider
+  implements Provider
+{
   readonly name = 'malformed';
 
   capabilitiesFor() {
@@ -334,6 +359,49 @@ describe('AgentLoop streaming', () => {
 
     expect(report.outcome).toBe('completed');
     expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+  });
+});
+
+describe('AgentLoop file changes', () => {
+  it('carries the change in the event but not in the conversation', async () => {
+    const events: RuntimeEvent[] = [];
+    const toolCall = {
+      id: 'call-1' as ToolCallId,
+      name: 'write',
+      arguments: { path: 'a.txt', content: 'two\n' },
+    };
+    const provider = new ScriptedProvider([response('writing', [toolCall]), response('done')]);
+    const task = new Task('task-write', 'write the file');
+
+    const registry = new ToolRegistry();
+    registry.register(new WriteToolDouble());
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry,
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'write', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const completed = events.find((event) => event.type === 'tool_completed');
+    expect(completed?.payload.diff?.before).toBe('one\n');
+    expect(completed?.payload.diff?.after).toBe('two\n');
+
+    // The conversation that is sent to the model keeps the summary of the
+    // tool: the content of the file is not sent twice.
+    const toolMessage = task.messages.find((message) => message.role === 'tool');
+    expect(toolMessage?.content).toBe('Written a.txt');
+    expect(toolMessage?.content).not.toContain('two');
   });
 });
 

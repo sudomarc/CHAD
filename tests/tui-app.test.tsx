@@ -2,7 +2,7 @@
  * TUI application integration: submitting turns and running slash commands.
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { render } from 'ink-testing-library';
@@ -109,6 +109,66 @@ class StallingProvider implements Provider {
 
   async *streamRequest(): AsyncIterable<StreamChunk> {
     await new Promise(() => undefined);
+  }
+}
+
+/** Provider that asks for a write tool call and then answers. */
+class WritingProvider implements Provider {
+  readonly name = 'writer';
+  private served = false;
+
+  capabilitiesFor() {
+    return {
+      model: 'writer-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  private nextResponse(): ModelResponse {
+    if (!this.served) {
+      this.served = true;
+      return {
+        content: 'writing the file',
+        toolCalls: [
+          {
+            id: 'call-write-1',
+            name: 'write',
+            arguments: { path: 'a.txt', content: 'one\nTWO\n' },
+          },
+        ],
+        stopReason: 'tool_use',
+        model: 'writer-model',
+      };
+    }
+
+    return {
+      content: 'the file is written',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'writer-model',
+    };
+  }
+
+  async request(
+    _model: string,
+    _messages: readonly Message[],
+    _tools: readonly unknown[]
+  ): Promise<ModelResponse> {
+    return this.nextResponse();
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    const response = this.nextResponse();
+    yield { type: 'content', text: response.content };
+    for (const toolCall of response.toolCalls) {
+      yield { type: 'tool_call', toolCall };
+    }
   }
 }
 
@@ -486,6 +546,41 @@ describe('TuiApp workspace, sessions and configuration', () => {
     );
 
     expect(frame).toContain('does-not-exist-at-all');
+  });
+
+  it('shows the change of a file edit and opens it with ctrl+d', async () => {
+    await writeFile(join(workspace, 'a.txt'), 'one\ntwo\n', 'utf-8');
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="writer"
+        model="writer-model"
+        createProvider={() => new WritingProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    stdin.write('change the file');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Permission required · write'));
+    stdin.write('y');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('ok · write'));
+    // The change is shown, but folded: the size of the change is visible.
+    expect(frame).toContain('diff: a.txt');
+    expect(frame).toContain('+1');
+    expect(frame).not.toContain('+TWO');
+
+    // Ctrl+D opens the changed lines.
+    stdin.write('\u0004');
+    const open = await waitForFrame(lastFrame, (value) => value.includes('+TWO'));
+    expect(open).toContain('-two');
+    expect(open).toContain('@@');
   });
 
   it('runs the tools in the new workspace', async () => {

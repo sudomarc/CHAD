@@ -6,8 +6,66 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { glob } from 'glob';
 import { z } from 'zod';
-import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
-import { BaseTool, isSecretPath, resolveCanonicalWithin } from './base.js';
+import type { ToolCallId, ToolDiff, ToolResult } from '../../domain/contracts.js';
+import { BaseTool, isMissingFileError, isSecretPath, resolveCanonicalWithin } from './base.js';
+
+/**
+ * Maximum number of characters of a file content carried by a diff.
+ *
+ * The diff shows the content before and after the change: a file of several
+ * megabytes would fill the screen and the memory of the interface. The
+ * content is cut with an explicit marker, so the user knows that the view is
+ * not the whole file.
+ */
+const MAX_DIFF_CONTENT_CHARS = 64_000;
+
+/**
+ * Build the change carried by the result of a file tool.
+ *
+ * The content is bounded here, at the place where it is captured: the
+ * interface receives a change it can show without reading the file again.
+ */
+function buildDiff(path: string, before: string, after: string): ToolDiff {
+  const boundedBefore = boundContent(before);
+  const boundedAfter = boundContent(after);
+
+  return {
+    path,
+    before: boundedBefore.content,
+    after: boundedAfter.content,
+    truncated: boundedBefore.truncated || boundedAfter.truncated,
+  };
+}
+
+/** Cut a content that is too large, with an explicit marker. */
+function boundContent(content: string): { content: string; truncated: boolean } {
+  if (content.length <= MAX_DIFF_CONTENT_CHARS) {
+    return { content, truncated: false };
+  }
+
+  const omitted = content.length - MAX_DIFF_CONTENT_CHARS;
+  return {
+    content: `${content.slice(0, MAX_DIFF_CONTENT_CHARS)}\n…[content truncated: ${omitted} more characters]`,
+    truncated: true,
+  };
+}
+
+/**
+ * Read the content of a file before a change.
+ *
+ * A file that does not exist yet has no content: the change then shows every
+ * line as added.
+ */
+async function readExistingContent(filePath: string): Promise<string> {
+  try {
+    return await readFile(filePath, 'utf-8');
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return '';
+    }
+    throw error;
+  }
+}
 
 // ============================================================================
 // Read Tool
@@ -100,8 +158,18 @@ export class WriteTool extends BaseTool {
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
     const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
+    // The content before the change is captured first: it is what the
+    // interface shows to the user.
+    const before = await readExistingContent(filePath);
+
     await writeFile(filePath, args.content, { mode: args.mode ?? 0o644 });
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Written ${args.path}` };
+
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: `Written ${args.path}`,
+      diff: buildDiff(args.path, before, args.content),
+    };
   }
 }
 
@@ -157,7 +225,12 @@ export class EditTool extends BaseTool {
       : content.replace(args.oldString, args.newString);
 
     await writeFile(filePath, newContent, 'utf-8');
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Edited ${args.path}` };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: `Edited ${args.path}`,
+      diff: buildDiff(args.path, content, newContent),
+    };
   }
 }
 
@@ -193,7 +266,8 @@ export class MultiEditTool extends BaseTool {
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
     const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
-    let content = await readFile(filePath, 'utf-8');
+    const before = await readFile(filePath, 'utf-8');
+    let content = before;
 
     for (const [i, edit] of args.edits.entries()) {
       if (!content.includes(edit.oldString)) {
@@ -215,6 +289,7 @@ export class MultiEditTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Applied ${args.edits.length} edits to ${args.path}`,
+      diff: buildDiff(args.path, before, content),
     };
   }
 }

@@ -140,6 +140,28 @@ Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un 
 
 Le fournisseur et le modèle sélectionnés sont écrits dans `chad.toml` pour les prochains `chad run`. La TUI exécute l'agent : les tours sont envoyés au fournisseur choisi et les appels d'outils demandent une permission.
 
+## Les changements de fichiers dans l'interface
+
+Quand l'agent écrit ou modifie un fichier, la TUI montre le changement sous
+la ligne de l'appel d'outil : le nombre de lignes ajoutées et supprimées.
+`Ctrl+D` ouvre le diff unifié, avec les lignes modifiées et le contexte
+autour ; `Ctrl+D` le referme.
+
+```
+diff: src/index.ts · +2 -1 (ctrl+d to open)
+@@ -12,4 +12,5 @@
+ export function main() {
+-  run();
++  await run();
++  report();
+ }
+```
+
+Un diff trop long est coupé : la vue indique le nombre de lignes laissées de
+côté, et le contenu du fichier est lui-même coupé au-delà d'une certaine
+taille, avec un marqueur explicite. Le contenu des fichiers n'est pas envoyé
+au modèle : la conversation ne porte que le résumé de l'appel d'outil.
+
 Sans fournisseur explicitement configuré, CHAD utilise son fournisseur fictif déterministe de test. Pour appeler un vrai modèle, choisis le fournisseur dans la TUI ou configure un fournisseur dans `chad.toml`, puis fournis la clé API. Ne committe jamais une clé API et ne la partage pas dans un dépôt ou un journal.
 
 ## Ta clé API dans l'interface

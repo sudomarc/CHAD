@@ -19,6 +19,7 @@ import type {
   ToolResult,
 } from '../../domain/contracts.js';
 import type { RuntimeEvent } from '../../domain/events.js';
+import { redactSecrets, redactValue } from '../../security/redaction.js';
 import { type SqliteDatabase, openSqliteDatabase } from './sqlite.js';
 
 const _ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
@@ -337,11 +338,13 @@ export class SessionStore {
       .run(
         task.id,
         sessionId,
-        task.description,
+        // The description of a task is the request of the user: it can hold
+        // a key that was pasted in it.
+        redactSecrets(task.description),
         task.status,
         provider ?? null,
         model ?? null,
-        task.error ?? null,
+        task.error ? redactSecrets(task.error) : null,
         task.createdAt.toISOString(),
         now
       );
@@ -382,7 +385,12 @@ export class SessionStore {
   appendEvent(taskId: TaskId, event: RuntimeEvent): void {
     this.db
       .prepare('INSERT INTO events (task_id, type, timestamp, payload) VALUES (?, ?, ?, ?)')
-      .run(taskId, event.type, event.timestamp.toISOString(), JSON.stringify(event.payload));
+      .run(
+        taskId,
+        event.type,
+        event.timestamp.toISOString(),
+        JSON.stringify(redactValue(storablePayload(event)))
+      );
   }
 
   getEvents(taskId: TaskId): RuntimeEvent[] {
@@ -413,10 +421,13 @@ export class SessionStore {
       .run(
         taskId,
         message.role,
-        message.content,
+        // The content is redacted before it is written: a key that a tool
+        // or a provider printed must not stay in the history of the
+        // session.
+        redactSecrets(message.content),
         message.toolCallId ?? null,
         message.toolCalls && message.toolCalls.length > 0
-          ? JSON.stringify(message.toolCalls)
+          ? JSON.stringify(redactToolCalls(message.toolCalls))
           : null,
         message.id,
         nowIso()
@@ -457,8 +468,10 @@ export class SessionStore {
         taskId,
         result.toolCallId,
         result.name,
-        result.output ?? null,
-        result.error ?? null,
+        // The output of a tool can hold a key: it is redacted before it is
+        // written.
+        result.output ? redactSecrets(result.output) : null,
+        result.error ? redactSecrets(result.error) : null,
         nowIso()
       );
   }
@@ -512,4 +525,51 @@ export function getSessionStore(dbPath?: string): SessionStore {
 
 export function setSessionStore(store: SessionStore): void {
   globalStore = store;
+}
+
+// ============================================================================
+// Redaction
+// ============================================================================
+
+/**
+ * The payload of an event, without the change of a file tool.
+ *
+ * The change carries the content of a file before and after the edit: it
+ * belongs to the interface, not to the history of the session. The file is
+ * in the workspace, and a copy of it in the database would be a copy of the
+ * secrets of the workspace.
+ */
+function storablePayload(event: RuntimeEvent): unknown {
+  const payload = event.payload as unknown as Record<string, unknown>;
+  if (!('diff' in payload)) {
+    return payload;
+  }
+
+  const { diff: _diff, ...rest } = payload;
+  return rest;
+}
+
+/**
+ * Redact the arguments of the calls of tools.
+ *
+ * The arguments are the words of the model: a key can be in them, for
+ * example in the command of a shell or in the content of a file to write.
+ * They are part of the history of the session, so they are redacted like
+ * the rest of the text.
+ */
+function redactToolCalls(toolCalls: readonly ToolCall[]): ToolCall[] {
+  return toolCalls.map((call) => ({
+    ...call,
+    arguments: redactArguments(call.arguments),
+  }));
+}
+
+/** Redact the strings of the arguments of a call of tool. */
+function redactArguments(arguments_: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const redacted = redactValue(arguments_);
+  if (redacted && typeof redacted === 'object' && !Array.isArray(redacted)) {
+    return redacted as Record<string, unknown>;
+  }
+
+  return {};
 }

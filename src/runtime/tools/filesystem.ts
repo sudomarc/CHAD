@@ -6,7 +6,7 @@ import { readFile, writeFile, stat, readdir } from 'node:fs/promises';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, type ToolContext, resolveWithin, WorkspaceEscapeError } from './base.js';
+import { BaseTool, resolveWithin } from './base.js';
 
 // ============================================================================
 // Read Tool

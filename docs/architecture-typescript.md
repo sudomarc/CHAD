@@ -481,37 +481,37 @@ User Input → Slash Command? → handleSlashCommand
 
 | Component | Python | TypeScript | Status |
 |---|---|---|---|
-| Domain Contracts | ✅ | 📋 Planned | Phase 1 |
-| Config Loader | ✅ | 📋 Planned | Phase 1 |
-| CLI Bootstrap | ✅ | 📋 Planned | Phase 1 |
-| Provider Contracts | ✅ | 📋 Planned | Phase 2 |
-| Anthropic Adapter | ✅ | 📋 Planned | Phase 2 |
-| OpenAI Adapter | ✅ | 📋 Planned | Phase 2 |
-| Google Adapter | ✅ | 📋 Planned | Phase 2 |
-| NVIDIA Adapter | ✅ | 📋 Planned | Phase 2 |
-| LapisLLM Adapter | ✅ | 📋 Planned | Phase 2 |
-| Fake Provider | ✅ | 📋 Planned | Phase 2 |
-| Model Catalog | ✅ | 📋 Planned | Phase 2 |
-| Tool Registry | ✅ | 📋 Planned | Phase 3 |
-| Read/List/Glob/Grep | ✅ | 📋 Planned | Phase 3 |
-| Edit/MultiEdit | ✅ | 📋 Planned | Phase 3 |
-| Write | ❌ | 📋 Planned | Phase 3 |
-| Shell | ✅ | 📋 Planned | Phase 3 |
-| Git Status/Diff/Log | ✅ | 📋 Planned | Phase 3 |
-| Git Commit/Push | ❌ | 📋 Planned | Phase 3 |
-| Permission Policy | ✅ | 📋 Planned | Phase 3 |
-| Sandbox (bwrap) | ❌ | 📋 Planned | Phase 3 |
-| AgentLoop | ✅ | 📋 Planned | Phase 3 |
-| SessionStore (SQLite) | ✅ | 📋 Planned | Phase 3 |
-| Context Discovery | ✅ | 📋 Planned | Phase 5 |
-| Instruction Loading | ✅ | 📋 Planned | Phase 5 |
-| Context Compaction | ❌ | 📋 Planned | Phase 5 |
-| TUI (Textual) | 🟡 Standalone | 📋 Planned (Ink) | Phase 4 |
-| TUI-Runtime Connect | ❌ | 📋 Planned | Phase 4 |
-| Slash Commands | 🟡 /provider only | 📋 Planned | Phase 4 |
-| Debian Packaging | ✅ | 📋 Planned | Phase 6 |
-| APT Repository | ✅ | 📋 Planned | Phase 6 |
+| Domain Contracts | ✅ | ✅ | Phase 1 |
+| Config Loader | ✅ | ✅ | Phase 1 |
+| CLI Bootstrap | ✅ | ✅ | Phase 1 |
+| Provider Contracts | ✅ | ✅ | Phase 2 |
+| Anthropic Adapter | ✅ | ✅ | Phase 2 |
+| OpenAI Adapter | ✅ | ✅ | Phase 2 |
+| Google Adapter | ✅ | ✅ | Phase 2 |
+| NVIDIA Adapter | ✅ | ✅ | Phase 2 |
+| LapisLLM Adapter | ✅ | ✅ | Phase 2 |
+| Fake Provider | ✅ | ✅ | Phase 2 |
+| Model Catalog | ✅ | ✅ | Phase 2 |
+| Tool Registry | ✅ | ✅ | Phase 3 |
+| Read/List/Glob/Grep | ✅ | ✅ | Phase 3 |
+| Edit/MultiEdit | ✅ | ✅ | Phase 3 |
+| Write | ❌ | ✅ | Phase 3 |
+| Shell | ✅ | ✅ | Phase 3 |
+| Git Status/Diff/Log | ✅ | ✅ | Phase 3 |
+| Git Commit/Push | ❌ | ✅ | Phase 3 |
+| Permission Policy | ✅ | ✅ | Phase 3 |
+| Sandbox (bwrap) | ❌ | ✅ | Phase 3 |
+| AgentLoop | ✅ | ✅ | Phase 3 |
+| SessionStore (SQLite) | ✅ | ✅ | Phase 3 |
+| Context Discovery | ✅ | ✅ | Phase 5 |
+| Instruction Loading | ✅ | ✅ | Phase 5 |
+| Context Compaction | ❌ | ❌ | Phase 5 |
+| TUI (Textual → Ink) | 🟡 Standalone | ✅ | Phase 4 |
+| TUI-Runtime Connect | ❌ | ✅ | Phase 4 |
+| Slash Commands | 🟡 /provider only | ✅ | Phase 4 |
+| Debian Packaging | ✅ | ✅ | Phase 6 |
+| APT Repository | ✅ | ✅ | Phase 6 |
 
 ---
 
-*This document will be updated as migration progresses. The Python implementation in `src/chad/` remains the source of truth until TypeScript parity is achieved and verified.*
+*This document is updated as the migration progresses. The TypeScript implementation is the source of truth for the application: the Python tree in `src/chad/` remains only as compatibility material until the parity cleanup is completed.*

@@ -4,6 +4,7 @@
 
 import { render } from 'ink';
 import { createElement } from 'react';
+import type { LoopLimits } from '../domain/contracts.js';
 import { TuiApp } from './app.js';
 
 export interface RenderTuiOptions {
@@ -13,6 +14,8 @@ export interface RenderTuiOptions {
   readonly standalone?: boolean;
   /** Configuration file the provider and the model are written to. */
   readonly configPath?: string;
+  /** Limits of the agent loop, read from the configuration file. */
+  readonly limits?: LoopLimits;
 }
 
 export async function renderTui(options: RenderTuiOptions): Promise<void> {
@@ -23,6 +26,7 @@ export async function renderTui(options: RenderTuiOptions): Promise<void> {
       model: options.model,
       standalone: options.standalone,
       configPath: options.configPath,
+      limits: options.limits,
     }),
     { exitOnCtrlC: true }
   );

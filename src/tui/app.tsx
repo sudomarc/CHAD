@@ -18,7 +18,8 @@ import {
 } from '../config/credentials.js';
 import { saveProviderModel, saveProviderSelection } from '../config/writer.js';
 import { Task } from '../domain/contracts.js';
-import type { Message } from '../domain/contracts.js';
+import type { LoopLimits, Message } from '../domain/contracts.js';
+import { DEFAULT_LOOP_LIMITS } from '../domain/contracts.js';
 import { fetchProviderCatalog } from '../gateway/catalog.js';
 import type { CatalogProviderName } from '../gateway/catalog.js';
 import type { Provider } from '../gateway/contracts.js';
@@ -57,6 +58,14 @@ export interface TuiAppProps {
    */
   readonly createProvider?: (name: string) => Provider | Promise<Provider>;
   readonly fetchCatalog?: (provider: string) => Promise<ProviderCatalog>;
+  /**
+   * Limits of the agent loop.
+   *
+   * They come from the configuration file: the interface must apply the same
+   * budgets as `chad run`, otherwise a limit that the user has configured
+   * would only apply to one of the two entry points.
+   */
+  readonly limits?: LoopLimits;
 }
 
 const FAKE_MODEL = 'fake-model';
@@ -69,10 +78,11 @@ export function TuiApp({
   configPath,
   createProvider,
   fetchCatalog,
+  limits,
 }: TuiAppProps) {
   const { exit } = useApp();
 
-  const stateRef = useRef(new RuntimeStateStore({ provider: providerName, model }));
+  const stateRef = useRef(new RuntimeStateStore({ provider: providerName, model, limits }));
   const brokerRef = useRef(new PermissionBroker());
   const conversationRef = useRef<Message[]>([]);
   const loopRef = useRef<AgentLoop | undefined>(undefined);
@@ -256,13 +266,7 @@ export function TuiApp({
           model: effectiveModel,
           policy: new ConfiguredPermissionPolicy(createDefaultRules()),
           sandboxPolicy: DEFAULT_SANDBOX_POLICY,
-          limits: {
-            maxIterations: 10,
-            maxRequests: 20,
-            maxToolCalls: 40,
-            maxWallClockSeconds: 600,
-            maxOutputBytes: 1_000_000,
-          },
+          limits: limits ?? DEFAULT_LOOP_LIMITS,
           streaming: true,
           // The tools must work in the configured workspace, not in the
           // directory the terminal happens to be started from.
@@ -304,6 +308,7 @@ export function TuiApp({
     [
       createProvider,
       effectiveModel,
+      limits,
       provider,
       refresh,
       registry,

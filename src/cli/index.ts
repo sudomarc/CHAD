@@ -5,6 +5,7 @@
 import { Command } from 'commander';
 import { resolveApiKey } from '../config/credentials.js';
 import { loadConfig, resolveConfigPath } from '../config/index.js';
+import { resolveLimits } from '../config/limits.js';
 import { ConfigSchema } from '../config/schema.js';
 import {
   readConfigFile,
@@ -18,7 +19,7 @@ import { SUPPORTED_CATALOG_PROVIDERS, fetchProviderCatalog } from '../gateway/ca
 import type { CatalogProviderName } from '../gateway/catalog.js';
 import type { Provider } from '../gateway/contracts.js';
 import { FakeProvider, getProviderRegistry } from '../gateway/registry.js';
-import { AgentLoop, DEFAULT_LOOP_LIMITS } from '../runtime/loop.js';
+import { AgentLoop } from '../runtime/loop.js';
 import { ReadOnlyPolicy } from '../runtime/permissions/policy.js';
 import { DEFAULT_SANDBOX_POLICY } from '../runtime/permissions/sandbox.js';
 import { getSessionStore } from '../runtime/sessions/store.js';
@@ -216,25 +217,8 @@ program.parseAsync(process.argv).catch((error: unknown) => {
 // ============================================================================
 
 /**
- * Parse a limit given on the command line.
- *
- * `undefined` means the option was not given, so the value of the
- * configuration file is used. A value that is not a positive number is
- * reported: it is almost always a typo, and silently ignoring it would run
- * the task with a different limit than the one the user asked for.
+ * Run a task from the command line.
  */
-function parseLimit(value: string | undefined): number | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(`Invalid limit '${value}': expected a positive integer`);
-  }
-  return parsed;
-}
-
 async function runTask(taskDescription: string, options: RunOptions): Promise<void> {
   const config = await loadConfig({
     workspaceRoot: options.workspace,
@@ -273,13 +257,7 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
 
   // Build limits. A value given on the command line wins over the value in
   // the configuration file, which wins over the built-in default.
-  const limits = {
-    maxIterations: parseLimit(options.maxIterations) ?? config.maxIterations,
-    maxRequests: parseLimit(options.maxRequests) ?? config.maxRequests,
-    maxToolCalls: parseLimit(options.maxToolCalls) ?? config.maxToolCalls,
-    maxWallClockSeconds: DEFAULT_LOOP_LIMITS.maxWallClockSeconds,
-    maxOutputBytes: DEFAULT_LOOP_LIMITS.maxOutputBytes,
-  };
+  const limits = resolveLimits(options, config);
 
   // Create task
   const task = new Task(`task-${Date.now()}`, taskDescription);
@@ -397,6 +375,9 @@ async function runTui(options: TuiOptions): Promise<void> {
     model: options.model ?? config.model,
     standalone: options.standalone === true,
     configPath,
+    // The interface applies the same budgets as `chad run`: a limit that the
+    // user has configured must not apply to one entry point only.
+    limits: resolveLimits({}, config),
   });
 }
 

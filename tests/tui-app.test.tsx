@@ -156,6 +156,32 @@ describe('TuiApp', () => {
     expect(frame).toContain('/model');
   });
 
+  it('applies the limits of the configuration file', async () => {
+    // The interface and `chad run` share the same budgets: a limit that the
+    // user has saved must not apply to one entry point only.
+    const { lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        limits={{
+          maxIterations: 7,
+          maxRequests: 3,
+          maxToolCalls: 11,
+          maxWallClockSeconds: 42,
+          maxOutputBytes: 1234,
+        }}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = lastFrame() ?? '';
+    expect(frame).toContain('iterations 0/7');
+    expect(frame).toContain('requests 0/3');
+    expect(frame).toContain('tools 0/11');
+  });
+
   it('echoes the input in standalone mode without calling a model', async () => {
     const { stdin, lastFrame } = render(
       <TuiApp

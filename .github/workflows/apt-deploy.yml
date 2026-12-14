@@ -66,7 +66,7 @@ jobs:
           chmod 0755 "$RUNNER_TEMP/chad"
           file "$RUNNER_TEMP/chad"
           "$RUNNER_TEMP/chad" --version | tee "$RUNNER_TEMP/chad-version.txt"
-          grep -F "chad $VERSION" "$RUNNER_TEMP/chad-version.txt"
+          grep -Fqx "$VERSION" "$RUNNER_TEMP/chad-version.txt"
           "$RUNNER_TEMP/chad" --help >/dev/null
 
       - name: Build architecture-specific Debian package

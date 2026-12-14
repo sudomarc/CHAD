@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 
 SEMVER = re.compile(
-    r"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
-    r"(?:-([0-9A-Za-z.-]+))?(?:\\+([0-9A-Za-z.-]+))?$"
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$"
 )
 
 
@@ -36,7 +36,7 @@ def project_version(root: Path) -> str:
     if not isinstance(version, str) or not SEMVER.fullmatch(version):
         raise ValueError("package.json must contain a valid SemVer version.")
     version_source = (root / "src" / "cli" / "version.ts").read_text(encoding="utf-8")
-    match = re.search(r"""__version__\\s*=\\s*['"]([^'"]+)['"]""", version_source)
+    match = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", version_source)
     if not match or match.group(1) != version:
         raise RuntimeError(
             "package.json version and src/cli/version.ts must match before packaging."
@@ -126,25 +126,25 @@ def build_package(version: str, output_dir: Path, root: Path) -> Path:
         )
         if "not found" in linked.stdout or "not found" in linked.stderr:
             raise RuntimeError(
-                "Compiled CHAD has unresolved shared-library dependencies:\\n"
-                f"{linked.stdout}\\n{linked.stderr}"
+                "Compiled CHAD has unresolved shared-library dependencies:\n"
+                f"{linked.stdout}\n{linked.stderr}"
             )
 
         control = (
-            "Package: chad\\n"
-            f"Version: {package_version}\\n"
-            "Section: utils\\n"
-            "Priority: optional\\n"
-            "Architecture: amd64\\n"
-            "Maintainer: CHAD maintainers <chad@localhost>\\n"
-            "Depends: libc6 (>= 2.35), libstdc++6\\n"
-            "Homepage: https://github.com/sudomarc/CHAD\\n"
-            "Description: Local-first TypeScript software engineering agent\\n"
-            " CHAD is a standalone Bun-compiled CLI and agent runtime.\\n"
+            "Package: chad\n"
+            f"Version: {package_version}\n"
+            "Section: utils\n"
+            "Priority: optional\n"
+            "Architecture: amd64\n"
+            "Maintainer: CHAD maintainers <chad@localhost>\n"
+            "Depends: libc6 (>= 2.35), libstdc++6\n"
+            "Homepage: https://github.com/sudomarc/CHAD\n"
+            "Description: Local-first TypeScript software engineering agent\n"
+            " CHAD is a standalone Bun-compiled CLI and agent runtime.\n"
         )
         (control_dir / "control").write_text(control, encoding="utf-8")
         (doc_dir / "VERSION").write_text(
-            f"CHAD {version} (Debian package {package_version})\\n",
+            f"CHAD {version} (Debian package {package_version})\n",
             encoding="utf-8",
         )
 

@@ -333,7 +333,7 @@ export function TuiApp({
     setProviderEntries(
       providers.map((name) => ({
         name,
-        hasKey: status[name.toLowerCase()] ?? false,
+        credential: status[name.toLowerCase()] ?? 'none',
         current: name === provider,
       }))
     );

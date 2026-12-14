@@ -294,10 +294,26 @@ export async function hasApiKey(
  * the user opens the selector, and a file read per provider would be
  * needlessly slow.
  */
+/**
+ * Where the credential of a provider comes from.
+ *
+ * The source matters to the user: a key of the environment is available only
+ * while the environment holds it, a stored key survives the session.
+ */
+export type CredentialSource =
+  /** The provider needs no key. */
+  | 'not-required'
+  /** The key comes from the environment of the process. */
+  | 'environment'
+  /** The key is stored in the file of the user. */
+  | 'stored'
+  /** No key is available. */
+  | 'none';
+
 export async function providerCredentialStatus(
   providers: readonly string[],
   options: CredentialOptions = {}
-): Promise<Record<string, boolean>> {
+): Promise<Record<string, CredentialSource>> {
   const env = options.env ?? process.env;
   const path = options.path ?? credentialsPath(env);
 
@@ -310,13 +326,18 @@ export async function providerCredentialStatus(
     saved = {};
   }
 
-  const status: Record<string, boolean> = {};
+  const status: Record<string, CredentialSource> = {};
   for (const provider of providers) {
     const name = provider.toLowerCase();
-    status[name] =
-      !providerNeedsApiKey(name) ||
-      environmentApiKey(name, env) !== undefined ||
-      saved[name] !== undefined;
+    if (!providerNeedsApiKey(name)) {
+      status[name] = 'not-required';
+    } else if (environmentApiKey(name, env) !== undefined) {
+      status[name] = 'environment';
+    } else if (saved[name] !== undefined) {
+      status[name] = 'stored';
+    } else {
+      status[name] = 'none';
+    }
   }
   return status;
 }

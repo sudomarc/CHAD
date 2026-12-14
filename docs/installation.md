@@ -15,8 +15,8 @@ dpkg --print-architecture
 - `amd64` ou `arm64` : utilise le [dépôt APT signé](#debian--ubuntu--dépôt-apt-signé-amd64-arm64),
   ou le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
 - Une autre architecture (`i386`, `armhf`, …) : CHAD n'est pas publié pour
-  cette architecture. Compile l'exécutable depuis les sources avec
-  [Bun](#installation-depuis-les-sources).
+  cette architecture, et le compilateur ne cible pas ces processeurs. Ces
+  architectures ne sont pas supportées.
 
 ## Debian / Ubuntu — dépôt APT signé (amd64, arm64)
 
@@ -68,14 +68,20 @@ sudo apt remove chad
 
 Utilise cette méthode si APT ne présente aucune version candidate pour CHAD.
 
-1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et relève la version affichée.
-2. Remplace `0.2.0` ci-dessous par cette version, puis télécharge et installe le paquet de **ton** architecture :
+1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et
+   utilise le lien du paquet de **ton** architecture : le site affiche les
+   fichiers exacts. Attention, la version d'un paquet Debian n'est pas la
+   version SemVer affichée : une préversion comme `0.2.0-dev` est publiée sous
+   le nom `0.2.0~dev`. Le site affiche la version Debian du fichier à
+   télécharger.
+2. Remplace `0.2.0` ci-dessous par la version Debian affichée sur le site,
+   puis télécharge et installe le paquet :
 
 ```bash
-VERSION="0.2.0"
+DEB_VERSION="0.2.0"                   # version Debian, par exemple 0.2.0~dev
 ARCH="$(dpkg --print-architecture)"   # amd64 ou arm64
-curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${VERSION}_${ARCH}.deb"
-sudo apt install "./chad_${VERSION}_${ARCH}.deb"
+curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${DEB_VERSION}_${ARCH}.deb"
+sudo apt install "./chad_${DEB_VERSION}_${ARCH}.deb"
 ```
 
 3. Vérifie l'installation :
@@ -98,13 +104,14 @@ git clone https://github.com/sudomarc/CHAD.git
 cd CHAD
 bun install
 bun run build          # produit l'exécutable autonome ./chad
-./chad --version
 ```
 
-Pour lancer l'interface sans reconstruire le binaire :
+Le binaire est alors dans le répertoire courant. Pour l'utiliser, soit
+appelle-le avec son chemin, soit installe-le dans un répertoire du `PATH` :
 
 ```bash
-bun run src/cli/index.ts tui
+sudo install -m 0755 chad /usr/local/bin/chad
+chad --version
 ```
 
 L'exécutable compilé est autonome : il n'a besoin ni de Python, ni de Bun, ni
@@ -120,9 +127,9 @@ chad tui
 
 Dans la TUI, utilise :
 
-- `/provider` : ouvre la liste interactive des fournisseurs disponibles. La liste indique le fournisseur courant et si une clé est déjà enregistrée pour chacun.
+- `/provider` : ouvre la liste interactive des fournisseurs disponibles. La liste indique le fournisseur courant et l'origine de la clé de chacun : l'environnement, le fichier enregistré, ou aucune.
 - `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : sélectionne directement un fournisseur.
-- `/models` : parcourt le catalogue du fournisseur courant et affiche le prix (`FREE`, `PAID`, `UNKNOWN`) et la prise en charge des appels d'outils.
+- `/models` : parcourt le catalogue du fournisseur courant et affiche le nom de chaque modèle et sa catégorie de prix (`FREE`, `PAID`, `UNKNOWN`).
 - `/model <id>` : fixe le modèle manuellement.
 - `/status`, `/clear`, `/help`, `/exit` : état du runtime, effacement de la conversation, aide et quitter.
 

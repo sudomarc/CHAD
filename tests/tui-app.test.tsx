@@ -345,8 +345,41 @@ describe('TuiApp provider selection', () => {
     const frame = await waitForFrame(lastFrame, (value) => value.includes('Select a provider'));
     expect(frame).toContain('openai');
     expect(frame).toContain('anthropic');
-    // The list says which providers have a credential.
+    // The list says where the credential of every provider comes from.
     expect(frame).toContain('no key');
+    // The fake provider needs no key: it is not waiting for one.
+    expect(frame).toContain('fake · current · no key needed');
+  });
+
+  it('says that a key of the environment is not stored', async () => {
+    const previous = process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_API_KEY = 'sk-from-the-environment';
+
+    try {
+      const { stdin, lastFrame } = render(
+        <TuiApp
+          workspaceRoot={process.cwd()}
+          providerName="fake"
+          createProvider={() => new FakeProvider()}
+        />
+      );
+
+      await waitForMount();
+      stdin.write('/provider');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      stdin.write('\r');
+
+      const frame = await waitForFrame(lastFrame, (value) => value.includes('Select a provider'));
+      // The key is available, but it comes from the environment: it is not
+      // stored, and it disappears with the environment.
+      expect(frame).toContain('anthropic · key in the environment');
+    } finally {
+      if (previous === undefined) {
+        Reflect.deleteProperty(process.env, 'ANTHROPIC_API_KEY');
+      } else {
+        process.env.ANTHROPIC_API_KEY = previous;
+      }
+    }
   });
 
   it('asks for the API key of a provider that has none and saves it', async () => {

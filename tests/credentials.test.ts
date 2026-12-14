@@ -220,7 +220,7 @@ describe('hasApiKey', () => {
 });
 
 describe('providerCredentialStatus', () => {
-  it('reports the providers that have a key', async () => {
+  it('says where the credential of every provider comes from', async () => {
     const path = join(workspace, 'credentials.json');
     await writeCredential('openai', 'sk-test', path);
 
@@ -229,16 +229,34 @@ describe('providerCredentialStatus', () => {
       env: {},
     });
 
-    expect(status).toEqual({ openai: true, anthropic: false, fake: true });
+    // The source matters: a stored key survives the session, a provider that
+    // needs no key is not waiting for one.
+    expect(status).toEqual({
+      openai: 'stored',
+      anthropic: 'none',
+      fake: 'not-required',
+    });
   });
 
-  it('reports a provider of the environment as available', async () => {
+  it('reports a provider of the environment as coming from the environment', async () => {
     const status = await providerCredentialStatus(['anthropic'], {
       path: join(workspace, 'missing.json'),
       env: { ANTHROPIC_API_KEY: 'sk-test' },
     });
 
-    expect(status.anthropic).toBe(true);
+    expect(status.anthropic).toBe('environment');
+  });
+
+  it('gives the environment priority over the stored key', async () => {
+    const path = join(workspace, 'credentials.json');
+    await writeCredential('anthropic', 'sk-stored', path);
+
+    const status = await providerCredentialStatus(['anthropic'], {
+      path,
+      env: { ANTHROPIC_API_KEY: 'sk-environment' },
+    });
+
+    expect(status.anthropic).toBe('environment');
   });
 });
 

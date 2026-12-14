@@ -107,16 +107,18 @@ commands.
 The Ink TUI supports these slash commands:
 
 - `/provider` opens the interactive list of the providers. The list shows the
-  current provider and whether a key is already stored for each of them.
+  current provider and where the credential of each of them comes from: the
+  environment, the stored file, or nowhere.
 - `/provider <name>` selects a provider directly, without opening the list.
-- `/models` browses the catalogue of the current provider, with the price and
-  the tool-call support of every model.
+- `/models` browses the catalogue of the current provider. Each model is shown
+  with its name and its price category (`FREE`, `PAID`, `UNKNOWN`).
 - `/model <id>` sets a model manually.
 
 When the selected provider has no credential, the interface asks for its API
 key and stores it outside the repository, in `~/.config/chad/credentials.json`
 (mode `0600`). The environment variable of the provider keeps the priority over
-the stored key.
+the stored key: a key that comes from the environment is available only while
+the environment holds it, and it is not stored.
 
 Provider model prices are sourced from Models.dev and expressed in USD per million tokens. Models with zero input and output prices are grouped as free; priced models are grouped as paid; missing or partial pricing is grouped as unknown. The catalogue is reference metadata, not a live quote for a user's account or plan.
 

@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 import type { SandboxPolicy } from '../permissions/sandbox.js';
-import { BaseTool, resolveWithin } from './base.js';
+import { BaseTool, resolveCanonicalWithin } from './base.js';
 
 // ============================================================================
 // Default Sandbox Policy (re-exported from permissions)
@@ -54,7 +54,11 @@ export class ShellTool extends BaseTool {
     args: z.infer<typeof ShellSchema>,
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
-    const cwd = args.cwd ? resolveWithin(context.workspaceRoot, args.cwd) : context.workspaceRoot;
+    // The working directory is resolved through its symbolic links: a
+    // directory of the workspace can point outside of it.
+    const cwd = args.cwd
+      ? await resolveCanonicalWithin(context.workspaceRoot, args.cwd)
+      : await resolveCanonicalWithin(context.workspaceRoot);
     const command = args.command[0]!;
     const commandArgs = args.command.slice(1);
 

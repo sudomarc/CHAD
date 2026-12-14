@@ -7,8 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { render } from 'ink-testing-library';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { writeCredential } from '../src/config/credentials.js';
 import type { Message } from '../src/domain/contracts.js';
-import type { ModelResponse, Provider, StreamChunk } from '../src/gateway/contracts.js';
+import type {
+  ModelResponse,
+  Provider,
+  ProviderCatalog,
+  StreamChunk,
+} from '../src/gateway/contracts.js';
 import { FakeProvider } from '../src/gateway/registry.js';
 import { TuiApp } from '../src/tui/app.js';
 
@@ -390,5 +396,75 @@ describe('TuiApp provider selection', () => {
 
     const frame = await waitForFrame(lastFrame, (value) => value.includes('API key for anthropic'));
     expect(frame).toContain('Enter it to run the task');
+  });
+
+  it('discards the catalogue of a provider that is no longer selected', async () => {
+    // The catalogue of the first provider arrives after the user chose
+    // another one: the late answer must not open the list of its models.
+    await writeCredential('anthropic', 'sk-test', join(configHome, 'chad', 'credentials.json'));
+
+    let releaseCatalog: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+
+    const fetchCatalog = async (name: string): Promise<ProviderCatalog> => {
+      if (name === 'anthropic') {
+        await pending;
+        return {
+          provider: 'anthropic',
+          providerName: 'Anthropic',
+          models: [
+            {
+              id: 'claude-late',
+              name: 'Claude late',
+              inputPrice: null,
+              outputPrice: null,
+              toolCall: true,
+              contextLimit: null,
+              priceStatus: 'paid',
+            },
+          ],
+          liveInventoryVerified: null,
+          warning: null,
+        };
+      }
+      return {
+        provider: 'openai',
+        providerName: 'OpenAI',
+        models: [],
+        liveInventoryVerified: null,
+        warning: null,
+      };
+    };
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        fetchCatalog={fetchCatalog}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('/provider anthropic');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // The provider changes while the catalogue of the first one is loading.
+    stdin.write('/provider openai');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes("Provider set to 'openai'"));
+
+    releaseCatalog?.();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const frame = lastFrame() ?? '';
+    expect(frame).not.toContain('Select a model');
+    expect(frame).not.toContain('claude-late');
   });
 });

@@ -12,7 +12,7 @@
  * override the saved key for one run.
  */
 
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
@@ -21,6 +21,12 @@ export const CREDENTIALS_FILENAME = 'credentials.json';
 
 /** The providers that need no credential. */
 const KEYLESS_PROVIDERS = new Set(['fake']);
+
+/** How long a save waits for the lock of another instance. */
+const LOCK_TIMEOUT_MS = 5000;
+
+/** How long a save waits between two attempts to take the lock. */
+const LOCK_RETRY_MS = 50;
 
 export interface CredentialOptions {
   /** Path of the credential file; the default is the user configuration. */
@@ -88,11 +94,11 @@ export async function readCredentials(
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
-  } catch (error) {
+  } catch {
+    // The message of the parser is not reported: it can contain the value
+    // that failed to parse, and that value can be a secret.
     throw new Error(
-      `The credential file ${path} is not valid JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`
+      `The credential file ${path} is not valid JSON. Repair or delete the file, then try again.`
     );
   }
 
@@ -113,7 +119,8 @@ export async function readCredentials(
  * Save the key of a provider.
  *
  * The file is replaced atomically and its mode is 0600: only the user can
- * read it.
+ * read it. The read and the replacement are protected by a lock file, so two
+ * instances that save a key at the same time cannot lose one of them.
  */
 export async function writeCredential(
   provider: string,
@@ -130,22 +137,79 @@ export async function writeCredential(
     throw new Error('The API key must not be empty.');
   }
 
-  const credentials = await readCredentials(path);
-  credentials[name] = key;
-
   const directory = dirname(path);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700).catch(() => undefined);
+  await secureDirectory(directory);
 
-  const tempPath = `${path}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
-  await writeFile(tempPath, `${JSON.stringify(credentials, null, 2)}\n`, {
-    mode: 0o600,
-    encoding: 'utf-8',
+  return withLock(path, async () => {
+    const credentials = await readCredentials(path);
+    credentials[name] = key;
+
+    const tempPath = `${path}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+    await writeFile(tempPath, `${JSON.stringify(credentials, null, 2)}\n`, {
+      mode: 0o600,
+      encoding: 'utf-8',
+    });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, path);
+
+    return path;
   });
-  await chmod(tempPath, 0o600);
-  await rename(tempPath, path);
+}
 
-  return path;
+/**
+ * Give a directory the mode 0700.
+ *
+ * A directory that cannot be secured is an error: another user with write
+ * access to it could remove or replace the keys.
+ */
+async function secureDirectory(directory: string): Promise<void> {
+  try {
+    await chmod(directory, 0o700);
+  } catch (error) {
+    throw new Error(
+      `The credential directory ${directory} could not be secured (mode 0700): ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+  }
+}
+
+/**
+ * Run an operation with the lock of the credential file.
+ *
+ * The lock is a file created exclusively. When it is already there, the
+ * operation waits for it: the read and the replacement of the file are then
+ * not interleaved with another process.
+ */
+async function withLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  const lockPath = `${path}.lock`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+
+  while (true) {
+    try {
+      const handle = await open(lockPath, 'wx', 0o600);
+      await handle.close();
+      break;
+    } catch (error) {
+      if (!isLockError(error)) {
+        throw error;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `The credential file ${path} is locked by another CHAD instance. ` +
+            `Try again, or remove the lock file ${lockPath} when no instance is running.`
+        );
+      }
+      await sleep(LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return await operation();
+  } finally {
+    await rm(lockPath, { force: true });
+  }
 }
 
 /** Remove the saved key of a provider. */
@@ -154,21 +218,35 @@ export async function deleteCredential(
   path: string = credentialsPath()
 ): Promise<boolean> {
   const name = provider.trim().toLowerCase();
-  const credentials = await readCredentials(path);
-  if (!(name in credentials)) {
-    return false;
+
+  // Nothing to remove when the file does not exist: the directory of the
+  // credentials is not created for a removal.
+  try {
+    await stat(path);
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return false;
+    }
+    throw error;
   }
 
-  delete credentials[name];
+  return withLock(path, async () => {
+    const credentials = await readCredentials(path);
+    if (!(name in credentials)) {
+      return false;
+    }
 
-  const tempPath = `${path}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
-  await writeFile(tempPath, `${JSON.stringify(credentials, null, 2)}\n`, {
-    mode: 0o600,
-    encoding: 'utf-8',
+    delete credentials[name];
+
+    const tempPath = `${path}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+    await writeFile(tempPath, `${JSON.stringify(credentials, null, 2)}\n`, {
+      mode: 0o600,
+      encoding: 'utf-8',
+    });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, path);
+    return true;
   });
-  await chmod(tempPath, 0o600);
-  await rename(tempPath, path);
-  return true;
 }
 
 /**
@@ -194,8 +272,9 @@ export async function resolveApiKey(
 /**
  * Whether a provider can be used: it needs no key, or a key is available.
  *
- * A damaged credential file is not an error here: the provider is simply
- * reported as unusable, and the message of the caller explains why.
+ * A damaged or unreadable credential file is reported: the caller can tell
+ * the user to repair the file instead of asking for a key that cannot be
+ * saved.
  */
 export async function hasApiKey(
   provider: string,
@@ -205,11 +284,7 @@ export async function hasApiKey(
     return true;
   }
 
-  try {
-    return (await resolveApiKey(provider, options)) !== undefined;
-  } catch {
-    return false;
-  }
+  return (await resolveApiKey(provider, options)) !== undefined;
 }
 
 /**
@@ -251,4 +326,18 @@ function isMissingFileError(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
   );
+}
+
+/** Whether an error means "the lock is already taken". */
+function isLockError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'EEXIST'
+  );
+}
+
+/** Wait for a short time, between two attempts to take the lock. */
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
 }

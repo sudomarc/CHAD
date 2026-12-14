@@ -51,6 +51,8 @@ interface PendingToolCall {
   name: string;
   arguments: Record<string, unknown>;
   rawArguments: string;
+  /** Set when the provider reported that the call cannot be executed. */
+  error?: string;
 }
 
 /**
@@ -536,6 +538,10 @@ export class AgentLoop implements EventEmitter {
             name: chunk.toolCall.name || existing?.name || '',
             arguments: { ...existing?.arguments, ...chunk.toolCall.arguments },
             rawArguments: existing?.rawArguments ?? '',
+            // The provider can report that the call cannot be executed, for
+            // example when its arguments are not valid JSON. The error is
+            // kept: the call must not run with empty arguments.
+            error: chunk.toolCall.error ?? existing?.error,
           });
           break;
         }
@@ -566,6 +572,17 @@ export class AgentLoop implements EventEmitter {
     }
 
     const toolCalls = Array.from(pending.values()).map((call) => {
+      if (call.error) {
+        // The provider reported that the call cannot be executed: it is
+        // refused instead of being run with empty arguments.
+        return {
+          id: call.id,
+          name: call.name,
+          arguments: {},
+          error: call.error,
+        };
+      }
+
       if (!call.rawArguments) {
         return { id: call.id, name: call.name, arguments: call.arguments };
       }

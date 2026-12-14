@@ -104,6 +104,20 @@ export class RuntimeStateStore {
     }
   }
 
+  /**
+   * End a turn that failed without a terminal event.
+   *
+   * The runtime publishes a terminal event for every run, but an error can
+   * escape before it does. The state is cleared here, so the next turn does
+   * not reuse the entry of the interrupted assistant message.
+   */
+  failTurn(error: string): void {
+    this.running = false;
+    this.activity = 'idle';
+    this.streamingEntryId = undefined;
+    this.addError(error);
+  }
+
   // ==========================================================================
   // Event handling
   // ==========================================================================

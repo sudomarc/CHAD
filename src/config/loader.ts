@@ -41,6 +41,10 @@ export interface ResolvedConfig {
  *
  * The search walks up from the given directory, so a command started in a
  * subdirectory finds the configuration of the project it belongs to.
+ *
+ * Only a missing file makes the search continue: an unreadable file is
+ * reported, so a write never lands in the configuration of a parent
+ * directory by accident.
  */
 export async function findConfigFile(startDir: string): Promise<string | null> {
   let currentDir = resolve(startDir);
@@ -51,8 +55,13 @@ export async function findConfigFile(startDir: string): Promise<string | null> {
     try {
       await readFile(configPath, 'utf-8');
       return configPath;
-    } catch {
-      // File doesn't exist, continue up
+    } catch (error) {
+      if (!isMissingFileError(error)) {
+        throw new Error(
+          `Could not read ${configPath}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      // The file does not exist: continue up.
     }
 
     if (currentDir === rootDir) break;
@@ -62,6 +71,13 @@ export async function findConfigFile(startDir: string): Promise<string | null> {
   }
 
   return null;
+}
+
+/** Whether an error means "the file does not exist". */
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
+  );
 }
 
 async function loadTomlFile(path: string): Promise<Record<string, unknown>> {

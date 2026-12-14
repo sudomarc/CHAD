@@ -6,7 +6,7 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
-import { BaseTool, resolveWithin } from './base.js';
+import { BaseTool, isSecretPath, resolveCanonicalWithin } from './base.js';
 
 // ============================================================================
 // Read Tool
@@ -34,7 +34,25 @@ export class ReadTool extends BaseTool {
     args: z.infer<typeof ReadSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const filePath = resolveWithin(context.workspaceRoot, args.path);
+    // A file that holds a secret is refused: its content would be sent to
+    // the model, and the read-only policy does not ask the user first.
+    if (isSecretPath(args.path)) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Refusing to read '${args.path}': the file may hold secrets and is not sent to the model.`,
+      };
+    }
+
+    const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
+    if (isSecretPath(filePath)) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Refusing to read '${args.path}': the file may hold secrets and is not sent to the model.`,
+      };
+    }
+
     const stats = await stat(filePath);
     if (!stats.isFile()) {
       return {
@@ -80,7 +98,7 @@ export class WriteTool extends BaseTool {
     args: z.infer<typeof WriteSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const filePath = resolveWithin(context.workspaceRoot, args.path);
+    const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     await writeFile(filePath, args.content, { mode: args.mode ?? 0o644 });
     return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Written ${args.path}` };
   }
@@ -113,7 +131,7 @@ export class EditTool extends BaseTool {
     args: z.infer<typeof EditSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const filePath = resolveWithin(context.workspaceRoot, args.path);
+    const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     const content = await readFile(filePath, 'utf-8');
 
     if (!content.includes(args.oldString)) {
@@ -173,7 +191,7 @@ export class MultiEditTool extends BaseTool {
     args: z.infer<typeof MultiEditSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const filePath = resolveWithin(context.workspaceRoot, args.path);
+    const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     let content = await readFile(filePath, 'utf-8');
 
     for (let i = 0; i < args.edits.length; i++) {
@@ -225,7 +243,7 @@ export class ListTool extends BaseTool {
     args: z.infer<typeof ListSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const dirPath = resolveWithin(context.workspaceRoot, args.path);
+    const dirPath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     const stats = await stat(dirPath);
     if (!stats.isDirectory()) {
       return {
@@ -273,7 +291,7 @@ export class GlobTool extends BaseTool {
     args: z.infer<typeof GlobSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
-    const basePath = resolveWithin(context.workspaceRoot, args.path);
+    const basePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     const matches = await glob(args.pattern, {
       cwd: basePath,
       absolute: false,
@@ -320,7 +338,7 @@ export class GrepTool extends BaseTool {
       readonly abortSignal: AbortSignal;
     }
   ): Promise<ToolResult> {
-    const searchPath = resolveWithin(context.workspaceRoot, args.path);
+    const searchPath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     const stats = await stat(searchPath);
     const regex = new RegExp(args.pattern);
     const matches: string[] = [];
@@ -337,6 +355,9 @@ export class GrepTool extends BaseTool {
 
     for (const file of files) {
       if (args.include && !new RegExp(args.include.replace(/\*/g, '.*')).test(file)) continue;
+      // A file that holds a secret is not searched: its content would be
+      // sent to the model.
+      if (isSecretPath(file)) continue;
       try {
         const content = await readFile(file, 'utf-8');
         const lines = content.split('\n');

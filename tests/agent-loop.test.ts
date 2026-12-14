@@ -117,6 +117,45 @@ class MalformedArgumentsProvider implements Provider {
   }
 }
 
+/**
+ * Provider that streams a complete tool call whose arguments are invalid.
+ *
+ * The Anthropic adapter reports the malformed arguments this way: the call
+ * is complete, but it carries an error and must not be executed.
+ */
+class RefusedToolCallProvider implements Provider {
+  readonly name = 'refused';
+
+  capabilitiesFor() {
+    return {
+      model: 'refused-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    return { content: 'unused', toolCalls: [], stopReason: 'end_turn', model: 'refused-model' };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    yield {
+      type: 'tool_call',
+      toolCall: {
+        id: 'call-refused',
+        name: 'echo',
+        arguments: {},
+        error: "Invalid tool arguments for 'echo': the arguments are not valid JSON",
+      },
+    };
+  }
+}
+
 /** Provider whose stream never produces a chunk. */
 class StalledProvider implements Provider {
   readonly name = 'stalled';
@@ -484,6 +523,38 @@ describe('AgentLoop tool events', () => {
       payload: { tool: 'echo', ok: false },
     });
     expect(task.results[0]?.error).toMatch(/not valid JSON/);
+  });
+
+  it('refuses a complete tool call whose arguments are invalid', async () => {
+    const events: RuntimeEvent[] = [];
+    const task = new Task('task-refused', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new RefusedToolCallProvider(),
+      registry: createRegistry(),
+      model: 'refused-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    // The call is reported as failed instead of running with empty arguments.
+    const completed = events.find((event) => event.type === 'tool_completed');
+    expect(completed).toMatchObject({
+      type: 'tool_completed',
+      payload: { tool: 'echo', ok: false },
+    });
+    expect(task.results[0]?.error).toMatch(/not valid JSON/);
+    expect(task.results[0]?.output).toBeUndefined();
   });
 
   it('reports an error of the provider stream instead of a completed task', async () => {

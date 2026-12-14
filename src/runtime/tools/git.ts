@@ -141,7 +141,14 @@ export class GitLogTool extends BaseTool {
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
     const cmd = ['git', ...SAFE_GIT_CONFIG, 'log'];
-    if (args.oneline) cmd.push('--oneline');
+    // The format is always given: the `format.pretty` of the repository can
+    // contain a `%G?` or a `%GG` placeholder, which runs the signature
+    // checker of the user.
+    if (args.oneline) {
+      cmd.push('--format=oneline', '--abbrev-commit');
+    } else {
+      cmd.push('--format=medium');
+    }
     cmd.push(`-n${args.maxCount}`);
     if (args.file) cmd.push('--', args.file);
 

@@ -140,6 +140,12 @@ Le fichier est créé avec le mode `0600` (son répertoire avec `0700`) : seul t
 
 La clé enregistrée est utilisée par la TUI et par `chad run`.
 
+L'enregistrement est protégé par un fichier de verrou : deux instances qui
+enregistrent une clé en même temps conservent les deux clés. Si le fichier est
+abîmé, l'interface affiche le chemin du fichier et te demande de le
+réparer ou de le supprimer — le message n'affiche jamais son contenu, car il
+peut contenir la clé.
+
 ## Configuration d'un fournisseur
 
 Exemple de fichier `chad.toml` placé à la racine du workspace :

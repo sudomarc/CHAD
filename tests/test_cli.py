@@ -76,8 +76,11 @@ class CliTests(unittest.TestCase):
 
     def test_run_executes_task_with_fake_provider(self):
         # The task runs in an empty workspace: the configuration of the
-        # repository (or of the developer) must not change the outcome.
+        # repository (or of the developer) must not change the outcome. An
+        # empty file stops the discovery at the workspace, so an ancestor
+        # configuration cannot be picked up either.
         with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "chad.toml").write_text("", encoding="utf-8")
             code, out, _err = self.run_main(
                 ["--workspace", tmp, "run", "list the workspace files"]
             )

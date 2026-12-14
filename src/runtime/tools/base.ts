@@ -2,6 +2,8 @@
  * Base tool implementation with workspace-boundary enforcement and Zod validation.
  */
 
+import { realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 
@@ -47,21 +49,103 @@ export class WorkspaceEscapeError extends Error {
 export function resolveWithin(workspace: string, ...parts: string[]): string {
   const root = resolve(workspace);
   const target = resolve(root, ...parts);
-  const relativePath = relative(root, target);
 
-  // The workspace itself is allowed; anything outside it is not.
-  if (relativePath === '') {
-    return target;
-  }
-
-  if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+  if (!isInside(root, target)) {
     throw new WorkspaceEscapeError(target);
   }
 
   return target;
 }
 
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+/**
+ * Resolve a path inside the workspace and follow its symbolic links.
+ *
+ * The lexical check is not enough on its own: a symbolic link inside the
+ * workspace can point outside of it, and the tool would then read or write a
+ * file the user never opened. The target is therefore resolved with
+ * `realpath` and compared with the canonical workspace. A file that does not
+ * exist yet is checked through its parent directory, so a new file cannot be
+ * created outside of the workspace either.
+ */
+export async function resolveCanonicalWithin(
+  workspace: string,
+  ...parts: string[]
+): Promise<string> {
+  const target = resolveWithin(workspace, ...parts);
+  const root = await realpath(workspace);
+
+  let canonical: string;
+  try {
+    canonical = await realpath(target);
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    // The file does not exist yet: its parent directory decides where the
+    // file would be created.
+    const parent = await realpath(dirname(target));
+    if (!isInside(root, parent)) {
+      throw new WorkspaceEscapeError(target);
+    }
+    return target;
+  }
+
+  if (!isInside(root, canonical)) {
+    throw new WorkspaceEscapeError(target);
+  }
+
+  return canonical;
+}
+
+/**
+ * Whether a path names a file that holds a secret.
+ *
+ * The read-only policy lets the model read the files of the workspace without
+ * a confirmation. A file that usually holds a secret — an environment file, a
+ * private key, a registry token — must not reach the model context: it is
+ * refused instead of being read.
+ */
+export function isSecretPath(path: string): boolean {
+  const name = basename(path).toLowerCase();
+
+  if (name === '.env' || name.startsWith('.env.')) {
+    return true;
+  }
+  if (/\.(pem|key|p12|pfx|jks|keystore)$/.test(name)) {
+    return true;
+  }
+  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)) {
+    return true;
+  }
+  if (
+    ['.npmrc', '.pypirc', '.netrc', '.htpasswd', 'credentials.json', 'secrets.json'].includes(name)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Whether a path is the root itself or one of its descendants. */
+function isInside(root: string, candidate: string): boolean {
+  const relativePath = relative(root, candidate);
+
+  if (relativePath === '') {
+    return true;
+  }
+
+  return !(
+    relativePath === '..' ||
+    relativePath.startsWith(`..${sep}`) ||
+    isAbsolute(relativePath)
+  );
+}
+
+/** Whether an error means "the file does not exist". */
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
+  );
+}
 
 // ============================================================================
 // Tool Protocol

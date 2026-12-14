@@ -57,6 +57,16 @@ The terminal interface asks for the key of a provider that has none when the
 provider is selected with `/provider`. The key is then written to the
 credential file and used by the next turns and by the next `chad run`.
 
+The save of a key is protected by a lock file, so two instances that write at
+the same time keep both keys. A file that cannot be parsed is reported
+without repeating its content: the message of the parser can contain the key
+that failed to parse. Repair or delete the file, then try again.
+
+A file that usually holds a secret (`.env`, a private key, a registry token)
+is never read by the tools: the read-only policy lets the model read the
+files of the workspace without a confirmation, and the content of such a file
+would end up in the context of the model.
+
 ## Model selection
 Allow provider/model selection at session and task level. Routing by task type is a later capability and must remain transparent to the user.
 

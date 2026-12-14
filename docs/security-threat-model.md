@@ -28,7 +28,7 @@ access is limited to model-provider endpoints chosen by the user.
 | # | Threat | Severity | Mitigation |
 |---|--------|----------|------------|
 | T1 | Path traversal via `..` in tool arguments | High | `resolve_within` canonicalizes and rejects targets outside the workspace (`src/chad/tools/base.py`); boundary re-checked on every call. |
-| T2 | Symlink escape to outside the workspace | High | `resolve_within` resolves symlinks before the boundary check; escaping symlinks raise `WorkspaceEscape`. |
+| T2 | Symlink escape to outside the workspace | High | `resolve_within` resolves symlinks before the boundary check; escaping symlinks raise `WorkspaceEscape`. The TypeScript tools resolve the canonical target (and the parent of a new file) against the canonical workspace (`resolveCanonicalWithin`, `src/runtime/tools/base.ts`). |
 | T3 | Arbitrary shell execution (shell injection) | High | `ShellTool` executes argument arrays; `subprocess.run` is called with `shell` never set to `True` (see `tests/test_security.py` negative test). |
 | T4 | Unbounded command runtime / output DoS | Medium | `ShellTool` applies a timeout and caps stdout/stderr bytes; loop caps total output bytes per result (`max_output_bytes`). |
 | T5 | Unknown or malformed tool call executed | Medium | Tool name/arguments validated against registered schema before dispatch (`AgentLoop`, `BaseTool.call`). Unknown tools yield an error `ToolResult`, never execution. |
@@ -36,6 +36,7 @@ access is limited to model-provider endpoints chosen by the user.
 | T7 | Provider response fakes streaming | Low | Runtime returns completed responses only; never splits into synthetic token events (docs/model-providers.md). |
 | T8 | Secrets persisted in session history/logs | High | No secret values are written to SQLite (`SessionStore` stores only messages/results/events provided by the caller); `redact_secrets` redacts known secret patterns from text before logging/display (`src/chad/security/redaction.py`). |
 | T9 | Tool claim of success accepted without verification | Medium | Runtime reports "actions performed / checks actually run / results / unverified"; it never infers success from a model claim (docs/agent-runtime.md). |
+| T10 | Secret of the workspace sent to the model | High | The read-only policy lets the model read the files without a confirmation. A file that usually holds a secret (`.env`, a private key, a registry token) is refused by the read and the search tools (`src/runtime/tools/base.ts`, `src/runtime/tools/filesystem.ts`); the API keys of the providers live outside the workspace, in `~/.config/chad/credentials.json` (mode `0600`). |
 
 ## Out of scope for M6
 

@@ -7,7 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseToml } from '@iarna/toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { removeTomlTableKey, scanTomlTables, setTomlTableKeys } from '../src/config/toml.js';
+import {
+  removeTomlTableKey,
+  scanTomlDocument,
+  scanTomlTables,
+  setTomlTableKeys,
+} from '../src/config/toml.js';
 import { removeConfigValue, saveProviderModel, writeConfigValue } from '../src/config/writer.js';
 
 let workspace: string;
@@ -48,10 +53,48 @@ describe('scanTomlTables', () => {
     expect(tables.map((table) => table.name)).toEqual(['other']);
   });
 
+  it('ignores a delimiter inside a comment', () => {
+    const content = ['# example """', '[chad]', 'provider = "openai"'].join('\n');
+
+    const tables = scanTomlTables(content);
+
+    expect(tables.map((table) => table.name)).toEqual(['chad']);
+  });
+
   it('reports nested tables with their dotted name', () => {
     const tables = scanTomlTables(['[chad.limits]', 'max = 1'].join('\n'));
 
     expect(tables.map((table) => table.name)).toEqual(['chad.limits']);
+  });
+});
+
+describe('scanTomlDocument', () => {
+  it('records the whole range of a multi-line string', () => {
+    const content = ['[chad]', 'model = """', 'fake-model', '"""', 'provider = "fake"'].join('\n');
+
+    const document = scanTomlDocument(content);
+    const model = document.keys.find((item) => item.key === 'model');
+
+    expect(model?.line).toBe(1);
+    expect(model?.endLine).toBe(3);
+  });
+
+  it('records the whole range of a multi-line array', () => {
+    const content = ['[chad]', 'notes = [', '  "a",', ']', 'provider = "fake"'].join('\n');
+
+    const document = scanTomlDocument(content);
+    const notes = document.keys.find((item) => item.key === 'notes');
+
+    expect(notes?.line).toBe(1);
+    expect(notes?.endLine).toBe(3);
+  });
+
+  it('does not record a key that is inside a multi-line string', () => {
+    const content = ['[chad]', 'notes = """', 'model = "fake"', '"""'].join('\n');
+
+    const document = scanTomlDocument(content);
+
+    expect(document.keys.map((item) => item.key)).toEqual(['notes']);
   });
 });
 
@@ -230,11 +273,96 @@ describe('removeConfigValue', () => {
     expect(content).toContain('[other]');
   });
 
+  it('removes a value that spans several lines', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'model = """', 'fake-model', '"""', 'provider = "fake"', ''].join('\n'),
+      'utf-8'
+    );
+
+    await removeConfigValue(configPath, 'model');
+
+    const content = await readFile(configPath, 'utf-8');
+    expect(content).not.toContain('fake-model');
+    expect(content).toContain('provider = "fake"');
+    expect(() => parseToml(content)).not.toThrow();
+  });
+
   it('leaves a file that does not exist alone', async () => {
     const configPath = join(workspace, 'missing.toml');
 
     await removeConfigValue(configPath, 'model');
 
     await expect(readFile(configPath, 'utf-8')).rejects.toThrow();
+  });
+});
+
+describe('the writer with the values that span several lines', () => {
+  it('replaces a multi-line string instead of adding a second key', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'model = """', 'fake-model', '"""', 'provider = "fake"', ''].join('\n'),
+      'utf-8'
+    );
+
+    await writeConfigValue(configPath, 'model', 'gpt-test');
+
+    const content = await readFile(configPath, 'utf-8');
+    const parsed = parseToml(content) as { chad?: { model?: string; provider?: string } };
+    expect(parsed.chad?.model).toBe('gpt-test');
+    expect(parsed.chad?.provider).toBe('fake');
+  });
+
+  it('writes a new key after a multi-line array', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'notes = [', '  "a",', ']', 'provider = "fake"', ''].join('\n'),
+      'utf-8'
+    );
+
+    await writeConfigValue(configPath, 'maxIterations', 5);
+
+    const content = await readFile(configPath, 'utf-8');
+    const parsed = parseToml(content) as {
+      chad?: { maxIterations?: number; notes?: string[]; provider?: string };
+    };
+    expect(parsed.chad?.maxIterations).toBe(5);
+    expect(parsed.chad?.notes).toEqual(['a']);
+    expect(parsed.chad?.provider).toBe('fake');
+  });
+
+  it('does not mistake a comment for a multi-line string', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['# example """', '[chad]', 'provider = "fake"', ''].join('\n'),
+      'utf-8'
+    );
+
+    await writeConfigValue(configPath, 'maxIterations', 5);
+
+    const content = await readFile(configPath, 'utf-8');
+    expect(content.match(/\[chad\]/g)).toHaveLength(1);
+    const parsed = parseToml(content) as { chad?: { maxIterations?: number } };
+    expect(parsed.chad?.maxIterations).toBe(5);
+  });
+
+  it('replaces the provider and the model when one of them spans several lines', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'provider = """', 'old-provider', '"""', 'model = "old-model"', ''].join('\n'),
+      'utf-8'
+    );
+
+    await saveProviderModel({ configPath, provider: 'new-provider', model: 'new-model' });
+
+    const content = await readFile(configPath, 'utf-8');
+    const parsed = parseToml(content) as { chad?: { provider?: string; model?: string } };
+    expect(parsed.chad?.provider).toBe('new-provider');
+    expect(parsed.chad?.model).toBe('new-model');
   });
 });

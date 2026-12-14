@@ -4,7 +4,8 @@
  * The writer edits a configuration file in place: it keeps the comments, the
  * formatting and the tables it does not own. Finding a table or a key in the
  * raw text needs more than a regular expression — a table header can be
- * quoted, and a header or a key can appear inside a multi-line string.
+ * quoted, a header or a key can appear inside a multi-line string, and a
+ * value can span several lines.
  */
 
 /** A table header found in a TOML document. */
@@ -25,6 +26,13 @@ export interface TomlKey {
   readonly key: string;
   /** Zero-based index of the line the assignment is written on. */
   readonly line: number;
+  /**
+   * Zero-based index of the last line of the value.
+   *
+   * A value can span several lines (a multi-line string, an array written
+   * on several lines): the assignment then covers them all.
+   */
+  readonly endLine: number;
 }
 
 /** A parsed TOML document: its tables and its key assignments. */
@@ -32,17 +40,6 @@ export interface TomlDocument {
   readonly lines: readonly string[];
   readonly tables: readonly TomlTable[];
   readonly keys: readonly TomlKey[];
-}
-
-/** Count how many times a delimiter appears in a line. */
-function countOccurrences(line: string, delimiter: string): number {
-  let count = 0;
-  let index = line.indexOf(delimiter);
-  while (index !== -1) {
-    count += 1;
-    index = line.indexOf(delimiter, index + delimiter.length);
-  }
-  return count;
 }
 
 /** Normalise a raw key (`"chad"` or `chad`) to its plain name. */
@@ -79,71 +76,20 @@ function parseTableHeader(trimmed: string): { name: string; isArray: boolean } |
   return name ? { name, isArray } : undefined;
 }
 
+/** A key assignment: its name and where its value starts. */
+interface KeyAssignment {
+  readonly key: string;
+  /** Index of the first character of the value, in the trimmed line. */
+  readonly valueStart: number;
+}
+
 /** Parse the key of a `key = value` line. */
-function parseKeyAssignment(trimmed: string): string | undefined {
+function parseKeyAssignment(trimmed: string): KeyAssignment | undefined {
   const match = /^([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=/.exec(trimmed);
   if (!match?.[1]) {
     return undefined;
   }
-  return normalizeKeyPart(match[1]);
-}
-
-/**
- * Parse the raw text of a TOML document.
- *
- * Headers and key assignments inside a multi-line string are ignored, so a
- * string that happens to contain `[chad]` is not mistaken for a table.
- */
-export function scanTomlDocument(content: string): TomlDocument {
-  const lines = content.split('\n');
-  const tables: TomlTable[] = [];
-  const keys: TomlKey[] = [];
-  let openDelimiter: string | undefined;
-  let currentTable = '';
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? '';
-
-    if (openDelimiter) {
-      if (line.includes(openDelimiter)) {
-        openDelimiter = undefined;
-      }
-      continue;
-    }
-
-    const trimmed = line.trim();
-
-    // A multi-line string opens with a delimiter; an odd number of
-    // delimiters on the line means the string continues on the next line.
-    for (const delimiter of ['"""', "'''"]) {
-      if (countOccurrences(line, delimiter) % 2 === 1) {
-        openDelimiter = delimiter;
-        break;
-      }
-    }
-    if (openDelimiter) {
-      continue;
-    }
-
-    const header = parseTableHeader(trimmed);
-    if (header) {
-      tables.push({ name: header.name, headerLine: index, isArray: header.isArray });
-      currentTable = header.isArray ? '' : header.name;
-      continue;
-    }
-
-    const key = parseKeyAssignment(trimmed);
-    if (key) {
-      keys.push({ table: currentTable, key, line: index });
-    }
-  }
-
-  return { lines, tables, keys };
-}
-
-/** Find the table headers of a TOML document. */
-export function scanTomlTables(content: string): TomlTable[] {
-  return [...scanTomlDocument(content).tables];
+  return { key: normalizeKeyPart(match[1]), valueStart: match[0].length };
 }
 
 /**
@@ -190,6 +136,154 @@ function splitComment(line: string): { content: string; comment: string } {
   }
 
   return { content: line, comment: '' };
+}
+
+/**
+ * How many brackets a line opens (a positive count) or closes (a negative
+ * one), outside of the strings.
+ */
+function bracketDelta(line: string): number {
+  let delta = 0;
+  let inBasic = false;
+  let inLiteral = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+
+    if (inBasic) {
+      if (char === '\\') {
+        index += 1;
+        continue;
+      }
+      if (char === '"') {
+        inBasic = false;
+      }
+      continue;
+    }
+
+    if (inLiteral) {
+      if (char === "'") {
+        inLiteral = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inBasic = true;
+      continue;
+    }
+    if (char === "'") {
+      inLiteral = true;
+      continue;
+    }
+    if (char === '[') {
+      delta += 1;
+      continue;
+    }
+    if (char === ']') {
+      delta -= 1;
+    }
+  }
+
+  return delta;
+}
+
+/** The delimiter of a multi-line string, when the value starts one. */
+function multilineStringDelimiter(value: string): string | undefined {
+  if (value.startsWith('"""')) {
+    return '"""';
+  }
+  if (value.startsWith("'''")) {
+    return "'''";
+  }
+  return undefined;
+}
+
+/**
+ * Parse the raw text of a TOML document.
+ *
+ * The headers and the keys that appear inside a multi-line string or inside
+ * a multi-line array are ignored: a string that happens to contain `[chad]`
+ * is not a table, and an array that contains `model = "x"` is not a key.
+ */
+export function scanTomlDocument(content: string): TomlDocument {
+  const lines = content.split('\n');
+  const tables: TomlTable[] = [];
+  const keys: TomlKey[] = [];
+  let currentTable = '';
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const startLine = index;
+    const line = lines[index] ?? '';
+    const { content: withoutComment } = splitComment(line);
+    const trimmed = withoutComment.trim();
+
+    const header = parseTableHeader(trimmed);
+    if (header) {
+      tables.push({ name: header.name, headerLine: index, isArray: header.isArray });
+      currentTable = header.isArray ? '' : header.name;
+      continue;
+    }
+
+    const assignment = parseKeyAssignment(trimmed);
+    if (!assignment) {
+      continue;
+    }
+
+    const value = trimmed.slice(assignment.valueStart).trim();
+    let endLine = index;
+
+    const delimiter = multilineStringDelimiter(value);
+    if (delimiter) {
+      // The value is a multi-line string when its delimiter is not closed on
+      // the same line.
+      if (!value.slice(delimiter.length).includes(delimiter)) {
+        endLine = findStringEnd(lines, index, delimiter);
+        index = endLine;
+      }
+    } else if (value.startsWith('[')) {
+      const depth = bracketDelta(value);
+      if (depth > 0) {
+        endLine = findArrayEnd(lines, index, depth);
+        index = endLine;
+      }
+    }
+
+    keys.push({ table: currentTable, key: assignment.key, line: startLine, endLine });
+  }
+
+  return { lines, tables, keys };
+}
+
+/** The line where a multi-line string is closed. */
+function findStringEnd(lines: readonly string[], start: number, delimiter: string): number {
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const { content } = splitComment(lines[index] ?? '');
+    if (content.includes(delimiter)) {
+      return index;
+    }
+  }
+  // The string is not closed: the document is invalid, but the value is
+  // considered to cover the rest of the file.
+  return lines.length - 1;
+}
+
+/** The line where a multi-line array is closed. */
+function findArrayEnd(lines: readonly string[], start: number, depth: number): number {
+  let current = depth;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const { content } = splitComment(lines[index] ?? '');
+    current += bracketDelta(content);
+    if (current <= 0) {
+      return index;
+    }
+  }
+  return lines.length - 1;
+}
+
+/** Find the table headers of a TOML document. */
+export function scanTomlTables(content: string): TomlTable[] {
+  return [...scanTomlDocument(content).tables];
 }
 
 /**
@@ -240,25 +334,38 @@ export function setTomlTableKeys(
   }
 
   const tableKeys = document.keys.filter((key) => key.table === tableName);
-  const newKeys: string[] = [];
+  const entries = Object.entries(values);
 
-  for (const [key, value] of Object.entries(values)) {
-    const rendered = renderValue(key, value);
-    const existing = tableKeys.find((item) => item.key === key);
+  // The existing values are replaced from the last line to the first one: a
+  // value that spans several lines is replaced by a single line, and the
+  // lines that follow it move.
+  const replacements = entries
+    .map(([key, value]) => {
+      const existing = tableKeys.find((item) => item.key === key);
+      return existing ? { existing, rendered: renderValue(key, value) } : undefined;
+    })
+    .filter((item): item is { existing: TomlKey; rendered: string } => item !== undefined)
+    .sort((left, right) => right.existing.line - left.existing.line);
 
-    if (existing) {
-      const { comment } = splitComment(lines[existing.line] ?? '');
-      lines[existing.line] = comment ? `${rendered} ${comment}` : rendered;
-      continue;
-    }
-
-    newKeys.push(rendered);
+  for (const { existing, rendered } of replacements) {
+    const { comment } = splitComment(lines[existing.line] ?? '');
+    // A value that spans several lines is replaced by the new one.
+    const replacement = comment ? `${rendered} ${comment}` : rendered;
+    lines.splice(existing.line, existing.endLine - existing.line + 1, replacement);
   }
 
+  const newKeys = entries
+    .filter(([key]) => !tableKeys.some((item) => item.key === key))
+    .map(([key, value]) => renderValue(key, value));
+
   if (newKeys.length > 0) {
-    // A new key is written after the keys the table already has, so the
-    // existing order of the file is kept.
-    const lastKeyLine = tableKeys.reduce((last, item) => Math.max(last, item.line), -1);
+    // The document is scanned again: the replacements above can have moved
+    // the lines of the table. A new key is written after the values the
+    // table already has, so the existing order of the file is kept and a
+    // multi-line value stays complete.
+    const updated = scanTomlDocument(joinLines(lines, content));
+    const updatedKeys = updated.keys.filter((key) => key.table === tableName);
+    const lastKeyLine = updatedKeys.reduce((last, item) => Math.max(last, item.endLine), -1);
     const insertionLine = lastKeyLine === -1 ? table.headerLine + 1 : lastKeyLine + 1;
     lines.splice(insertionLine, 0, ...newKeys);
   }
@@ -269,8 +376,8 @@ export function setTomlTableKeys(
 /**
  * Remove a key of a table, preserving the rest of the document.
  *
- * The assignment and its comment are removed together. A key that is not
- * there leaves the document unchanged.
+ * The assignment and its comment are removed together, and a value that
+ * spans several lines is removed with them.
  */
 export function removeTomlTableKey(content: string, tableName: string, key: string): string {
   const document = scanTomlDocument(content);
@@ -281,7 +388,7 @@ export function removeTomlTableKey(content: string, tableName: string, key: stri
   }
 
   const lines = [...document.lines];
-  lines.splice(target.line, 1);
+  lines.splice(target.line, target.endLine - target.line + 1);
   return joinLines(lines, content);
 }
 

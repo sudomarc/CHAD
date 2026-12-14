@@ -96,6 +96,18 @@ describe('writeCredential', () => {
     expect(credentials).toEqual({ openai: 'sk-openai', anthropic: 'sk-anthropic' });
   });
 
+  it('keeps both keys when two instances save at the same time', async () => {
+    const path = join(workspace, 'credentials.json');
+
+    await Promise.all([
+      writeCredential('openai', 'sk-openai', path),
+      writeCredential('anthropic', 'sk-anthropic', path),
+    ]);
+
+    const credentials = await readCredentials(path);
+    expect(credentials).toEqual({ openai: 'sk-openai', anthropic: 'sk-anthropic' });
+  });
+
   it('refuses an empty key', async () => {
     const path = join(workspace, 'credentials.json');
 
@@ -109,6 +121,16 @@ describe('writeCredential', () => {
 
     await expect(stat(path)).rejects.toThrow();
   });
+
+  it('stops when the key cannot be written', async () => {
+    // The target of the file is a directory: the save cannot succeed and
+    // must not report a success.
+    const directory = join(workspace, 'foreign');
+    const path = join(directory, 'credentials.json');
+    await mkdir(path, { recursive: true });
+
+    await expect(writeCredential('openai', 'sk-test', path)).rejects.toThrow();
+  });
 });
 
 describe('readCredentials', () => {
@@ -121,6 +143,19 @@ describe('readCredentials', () => {
     await writeFile(path, '{not json', 'utf-8');
 
     await expect(readCredentials(path)).rejects.toThrow(/not valid JSON/);
+  });
+
+  it('does not repeat the value of a key in the error message', async () => {
+    const path = join(workspace, 'credentials.json');
+    // The parser of JSON reports the value it cannot read: the message of
+    // the error must not contain it.
+    await writeFile(path, '{"google":AIzaDUMMYSecret0123456789}', 'utf-8');
+
+    const error = await readCredentials(path).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain('AIzaDUMMYSecret0123456789');
+    expect((error as Error).message).toContain(path);
   });
 
   it('ignores the entries that are not strings', async () => {
@@ -174,6 +209,13 @@ describe('hasApiKey', () => {
     await writeCredential('openai', 'sk-test', path);
 
     expect(await hasApiKey('openai', { path, env: {} })).toBe(true);
+  });
+
+  it('reports a damaged store instead of pretending there is no key', async () => {
+    const path = join(workspace, 'credentials.json');
+    await writeFile(path, '{not json', 'utf-8');
+
+    await expect(hasApiKey('openai', { path, env: {} })).rejects.toThrow(/not valid JSON/);
   });
 });
 

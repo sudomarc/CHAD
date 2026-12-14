@@ -69,6 +69,12 @@ export function TuiApp({
   const brokerRef = useRef(new PermissionBroker());
   const conversationRef = useRef<Message[]>([]);
   const loopRef = useRef<AgentLoop | undefined>(undefined);
+  /** True while a turn owns the runtime: a second turn cannot start. */
+  const turnInFlightRef = useRef(false);
+  /** The configuration writes are chained: they must not overlap. */
+  const configQueueRef = useRef<Promise<void>>(Promise.resolve());
+  /** Incremented for every catalogue request: the last one wins. */
+  const catalogRequestRef = useRef(0);
 
   const [snapshot, setSnapshot] = useState(() => stateRef.current.snapshot);
   const [provider, setProvider] = useState(providerName);
@@ -76,7 +82,9 @@ export function TuiApp({
   const [history, setHistory] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [pendingPermission, setPendingPermission] = useState<PermissionRequest | undefined>();
-  const [catalogModels, setCatalogModels] = useState<readonly CatalogModel[] | undefined>();
+  const [catalog, setCatalog] = useState<
+    { provider: string; models: readonly CatalogModel[] } | undefined
+  >();
   const [providerEntries, setProviderEntries] = useState<readonly ProviderEntry[] | undefined>();
   const [apiKeyProvider, setApiKeyProvider] = useState<string | undefined>();
 
@@ -137,97 +145,132 @@ export function TuiApp({
   const runTurn = useCallback(
     async (text: string) => {
       const store = stateRef.current;
-      store.addUserMessage(text);
-      refresh();
 
-      if (standalone) {
-        store.addSystemMessage(
-          `Standalone mode: no model configured. Received ${text.length} characters.`
-        );
+      // The turn is reserved before the first wait: a second turn cannot
+      // start while this one reads the credential file or builds the
+      // provider. Without the guard, two loops would share the same owner
+      // slot and only one of them could be cancelled.
+      if (turnInFlightRef.current) {
+        store.addError('A turn is already running. Wait for it to finish.');
         refresh();
         return;
       }
+      turnInFlightRef.current = true;
 
-      if (!effectiveModel) {
-        store.addError(
-          `No model configured for provider '${provider}'. Use /model <id> or /models to pick one.`
-        );
-        refresh();
-        return;
-      }
-
-      // A provider without a credential asks for its key instead of failing
-      // the turn: the user can answer the prompt and send the task again.
-      if (!createProvider && providerNeedsApiKey(provider) && !(await hasApiKey(provider))) {
-        store.addError(`No API key for provider '${provider}'. Enter it to run the task.`);
-        setApiKeyProvider(provider);
-        refresh();
-        return;
-      }
-
-      let runtimeProvider: Provider;
       try {
-        runtimeProvider = await resolveProvider(provider);
-      } catch (error) {
-        // The requested provider cannot be used: report it instead of
-        // answering with the fake model, which would report work that was
-        // never done.
-        store.addError(
-          `Could not initialise provider '${provider}': ${
-            error instanceof Error ? error.message : String(error)
-          }. Set ${provider.toUpperCase()}_API_KEY or choose another provider.`
-        );
+        store.addUserMessage(text);
         refresh();
-        return;
-      }
 
-      const task = new Task(`tui-${Date.now()}`, text);
-      task.messages = [...conversationRef.current];
+        if (standalone) {
+          store.addSystemMessage(
+            `Standalone mode: no model configured. Received ${text.length} characters.`
+          );
+          refresh();
+          return;
+        }
 
-      const loop = new AgentLoop({
-        task,
-        provider: runtimeProvider,
-        registry,
-        model: effectiveModel,
-        policy: new ConfiguredPermissionPolicy(createDefaultRules()),
-        sandboxPolicy: DEFAULT_SANDBOX_POLICY,
-        limits: {
-          maxIterations: 10,
-          maxRequests: 20,
-          maxToolCalls: 40,
-          maxWallClockSeconds: 600,
-          maxOutputBytes: 1_000_000,
-        },
-        streaming: true,
-        // The tools must work in the configured workspace, not in the
-        // directory the terminal happens to be started from.
-        workspaceRoot,
-        permissionResolver: async (request) => {
-          setPendingPermission(request);
-          const resolution = await brokerRef.current.request(request);
-          setPendingPermission(undefined);
-          return resolution;
-        },
-        onEvent: {
-          emit: async (event) => {
-            store.applyEvent(event);
+        if (!effectiveModel) {
+          store.addError(
+            `No model configured for provider '${provider}'. Use /model <id> or /models to pick one.`
+          );
+          refresh();
+          return;
+        }
+
+        // A provider without a credential asks for its key instead of failing
+        // the turn: the user can answer the prompt and send the task again.
+        // A damaged credential file is reported: asking for a key would fail
+        // at the saving step anyway.
+        if (!createProvider && providerNeedsApiKey(provider)) {
+          let available: boolean;
+          try {
+            available = await hasApiKey(provider);
+          } catch (error) {
+            store.failTurn(
+              `The credential store cannot be read: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            );
             refresh();
+            return;
+          }
+          if (!available) {
+            store.addError(`No API key for provider '${provider}'. Enter it to run the task.`);
+            setApiKeyProvider(provider);
+            refresh();
+            return;
+          }
+        }
+
+        let runtimeProvider: Provider;
+        try {
+          runtimeProvider = await resolveProvider(provider);
+        } catch (error) {
+          // The requested provider cannot be used: report it instead of
+          // answering with the fake model, which would report work that was
+          // never done.
+          store.addError(
+            `Could not initialise provider '${provider}': ${
+              error instanceof Error ? error.message : String(error)
+            }. Set ${provider.toUpperCase()}_API_KEY or choose another provider.`
+          );
+          refresh();
+          return;
+        }
+
+        const task = new Task(`tui-${Date.now()}`, text);
+        task.messages = [...conversationRef.current];
+
+        const loop = new AgentLoop({
+          task,
+          provider: runtimeProvider,
+          registry,
+          model: effectiveModel,
+          policy: new ConfiguredPermissionPolicy(createDefaultRules()),
+          sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+          limits: {
+            maxIterations: 10,
+            maxRequests: 20,
+            maxToolCalls: 40,
+            maxWallClockSeconds: 600,
+            maxOutputBytes: 1_000_000,
           },
-        },
-      });
+          streaming: true,
+          // The tools must work in the configured workspace, not in the
+          // directory the terminal happens to be started from.
+          workspaceRoot,
+          permissionResolver: async (request) => {
+            setPendingPermission(request);
+            const resolution = await brokerRef.current.request(request);
+            setPendingPermission(undefined);
+            return resolution;
+          },
+          onEvent: {
+            emit: async (event) => {
+              store.applyEvent(event);
+              refresh();
+            },
+          },
+        });
 
-      loopRef.current = loop;
-      setBusy(true);
+        loopRef.current = loop;
+        setBusy(true);
 
-      try {
-        await loop.run();
-      } catch (error) {
-        store.addError(error instanceof Error ? error.message : String(error));
+        try {
+          await loop.run();
+        } catch (error) {
+          // The runtime publishes a terminal event for every run, but an
+          // error can escape before it does: the state is cleared here, so
+          // the next turn does not reuse the interrupted entry.
+          store.failTurn(error instanceof Error ? error.message : String(error));
+        } finally {
+          conversationRef.current = task.messages.filter((message) => message.role !== 'system');
+          loopRef.current = undefined;
+          setBusy(false);
+          refresh();
+        }
       } finally {
-        conversationRef.current = task.messages.filter((message) => message.role !== 'system');
-        loopRef.current = undefined;
-        setBusy(false);
-        refresh();
+        turnInFlightRef.current = false;
       }
     },
     [
@@ -266,6 +309,10 @@ export function TuiApp({
   /**
    * Remember the provider and the model in the configuration file.
    *
+   * The writes are chained: a selection that starts while another one is
+   * still running waits for it. Without the chain, a late model selection
+   * could be deleted by the reset of a provider that was chosen before.
+   *
    * A configuration file that cannot be written is reported: the selection
    * still applies to the running session.
    */
@@ -275,7 +322,7 @@ export function TuiApp({
         return;
       }
 
-      try {
+      const write = async (): Promise<void> => {
         if (modelName) {
           await saveProviderModel({ configPath, provider: providerName, model: modelName });
         } else {
@@ -284,25 +331,41 @@ export function TuiApp({
           // one: it is removed instead of being sent to the API.
           await removeConfigValue(configPath, 'model');
         }
+      };
+
+      const pending = configQueueRef.current.catch(() => undefined).then(() => write());
+      // The queue itself never fails: the error is reported to the user.
+      configQueueRef.current = pending.catch(() => undefined);
+
+      try {
+        await pending;
       } catch (error) {
         stateRef.current.addError(
           `Could not save the selection in ${configPath}: ${
             error instanceof Error ? error.message : String(error)
           }`
         );
+        refresh();
       }
     },
-    [configPath]
+    [configPath, refresh]
   );
 
   /** Show the catalogue of a provider, when it publishes one. */
   const openModelCatalog = useCallback(
     async (providerName: string) => {
       const store = stateRef.current;
+      const request = ++catalogRequestRef.current;
       const catalog = await loadCatalog(providerName);
 
+      // The provider can change while the catalogue is loading: an obsolete
+      // answer is discarded instead of opening the list of another provider.
+      if (request !== catalogRequestRef.current) {
+        return;
+      }
+
       if (catalog && catalog.models.length > 0) {
-        setCatalogModels(catalog.models);
+        setCatalog({ provider: providerName, models: catalog.models });
         return;
       }
 
@@ -324,6 +387,9 @@ export function TuiApp({
     async (providerName: string) => {
       const store = stateRef.current;
 
+      // The catalogue of the previous provider is obsolete from now on.
+      catalogRequestRef.current += 1;
+
       setProvider(providerName);
       store.setProvider(providerName);
       setCurrentModel(undefined);
@@ -333,7 +399,22 @@ export function TuiApp({
 
       await rememberSelection(providerName);
 
-      if (providerNeedsApiKey(providerName) && !(await hasApiKey(providerName))) {
+      // A damaged credential file is reported: the key cannot be saved
+      // while the file cannot be read.
+      let available = true;
+      try {
+        available = !providerNeedsApiKey(providerName) || (await hasApiKey(providerName));
+      } catch (error) {
+        store.addError(
+          `The credential store cannot be read: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+        refresh();
+        return;
+      }
+
+      if (!available) {
         setApiKeyProvider(providerName);
         refresh();
         return;
@@ -411,16 +492,21 @@ export function TuiApp({
           break;
 
         case 'model-picker': {
-          const catalog = await loadCatalog(provider);
-          if (!catalog) {
+          const request = ++catalogRequestRef.current;
+          const loaded = await loadCatalog(provider);
+          if (request !== catalogRequestRef.current) {
+            // The provider changed while the catalogue was loading.
+            break;
+          }
+          if (!loaded) {
             store.addError(`Could not load the model catalogue for '${provider}'.`);
             break;
           }
-          if (catalog.models.length === 0) {
-            store.addSystemMessage(catalog.warning ?? 'No models published for this provider.');
+          if (loaded.models.length === 0) {
+            store.addSystemMessage(loaded.warning ?? 'No models published for this provider.');
             break;
           }
-          setCatalogModels(catalog.models);
+          setCatalog({ provider, models: loaded.models });
           break;
         }
 
@@ -477,7 +563,7 @@ export function TuiApp({
 
   const modalOpen =
     pendingPermission !== undefined ||
-    catalogModels !== undefined ||
+    catalog !== undefined ||
     providerEntries !== undefined ||
     apiKeyProvider !== undefined;
 
@@ -545,20 +631,31 @@ export function TuiApp({
         />
       ) : null}
 
-      {catalogModels ? (
+      {catalog ? (
         <ModelSelector
-          models={catalogModels}
+          models={catalog.models}
           isFocused={!pendingPermission && !apiKeyProvider}
           onSelect={(selected) => {
+            // The catalogue belongs to a provider: a model of another
+            // provider is refused instead of being saved with the current
+            // one.
+            if (catalog.provider !== provider) {
+              stateRef.current.addError(
+                `The catalogue of '${catalog.provider}' is obsolete: the current provider is '${provider}'.`
+              );
+              setCatalog(undefined);
+              refresh();
+              return;
+            }
             setCurrentModel(selected.id);
             stateRef.current.setModel(selected.id);
             stateRef.current.addSystemMessage(`Model set to '${selected.id}'.`);
-            setCatalogModels(undefined);
+            setCatalog(undefined);
             refresh();
             void rememberSelection(provider, selected.id);
           }}
           onCancel={() => {
-            setCatalogModels(undefined);
+            setCatalog(undefined);
           }}
         />
       ) : null}

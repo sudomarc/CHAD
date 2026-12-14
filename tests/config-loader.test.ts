@@ -34,8 +34,13 @@ describe('findConfigFile', () => {
 
     const found = await findConfigFile(isolated);
 
-    // No configuration file of the workspace is used.
-    expect(found?.startsWith(workspace) ?? false).toBe(false);
+    if (found) {
+      // The discovery walks up: an ancestor configuration of the machine
+      // running the tests can be found. It is never inside the workspace.
+      expect(found.startsWith(workspace)).toBe(false);
+    } else {
+      expect(found).toBeNull();
+    }
   });
 });
 
@@ -48,9 +53,17 @@ describe('resolveConfigPath', () => {
   });
 
   it('returns the workspace file when no configuration exists yet', async () => {
-    expect(await resolveConfigPath({ workspaceRoot: workspace })).toBe(
-      join(workspace, 'chad.toml')
-    );
+    // The discovery walks up, so the tree of the temporary workspace can
+    // contain a configuration of the machine running the tests. The contract
+    // is checked in both cases.
+    const found = await findConfigFile(workspace);
+    const resolved = await resolveConfigPath({ workspaceRoot: workspace });
+
+    if (found) {
+      expect(resolved).toBe(found);
+    } else {
+      expect(resolved).toBe(join(workspace, 'chad.toml'));
+    }
   });
 
   it('gives the explicit path priority', async () => {

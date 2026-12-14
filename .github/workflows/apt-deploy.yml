@@ -78,7 +78,10 @@ jobs:
             --architecture "$ARCHITECTURE" \
             --output dist
           VERSION="$(node -p "require('./package.json').version")"
-          DEB_VERSION="${VERSION/-/~}"
+          DEB_VERSION="${VERSION%%-*}"
+          if [[ "$VERSION" == *-* ]]; then
+            DEB_VERSION="${VERSION%%-*}~${VERSION#*-}"
+          fi
           PACKAGE="dist/chad_${DEB_VERSION}_${ARCHITECTURE}.deb"
           dpkg-deb --info "$PACKAGE"
           dpkg-deb --contents "$PACKAGE"
@@ -117,7 +120,10 @@ jobs:
         id: version
         run: |
           VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
-          DEB_VERSION="${VERSION/-/~}"
+          DEB_VERSION="${VERSION%%-*}"
+          if [[ "$VERSION" == *-* ]]; then
+            DEB_VERSION="${VERSION%%-*}~${VERSION#*-}"
+          fi
           grep -Fqx "export const __version__ = '$VERSION';" src/cli/version.ts
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
           echo "deb_value=$DEB_VERSION" >> "$GITHUB_OUTPUT"
@@ -162,11 +168,12 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
           APT_ENABLED: ${{ steps.apt.outputs.enabled }}
+          DEB_VERSION: ${{ steps.version.outputs.deb_value }}
         run: |
           python3 scripts/render_site.py --version "$VERSION" --apt-enabled "$APT_ENABLED" --output public
           test -s public/index.html
-          grep -F "chad_${VERSION/-/~}_amd64.deb" public/index.html
-          grep -F "chad_${VERSION/-/~}_arm64.deb" public/index.html
+          grep -F "chad_${DEB_VERSION}_amd64.deb" public/index.html
+          grep -F "chad_${DEB_VERSION}_arm64.deb" public/index.html
           if grep -Eq 'i386|pipx|Python 3.11|Architecture: all' public/index.html; then
             echo "Obsolete Python/i386 packaging instructions detected in the published site." >&2
             exit 1
@@ -181,7 +188,7 @@ jobs:
               test -s "$INDEX"
               test -s "$INDEX.gz"
               grep -Fqx "Package: chad" "$INDEX"
-              grep -Fqx "Version: ${VERSION/-/~}" "$INDEX"
+              grep -Fqx "Version: $DEB_VERSION" "$INDEX"
               grep -Fqx "Architecture: $ARCH" "$INDEX"
             done
           fi

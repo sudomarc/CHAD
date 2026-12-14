@@ -9,6 +9,11 @@ The gateway should define typed request, message, response, tool-call, usage, er
 ## Capabilities
 Capabilities must be explicit per model: streaming, tool calling, vision, structured output, context limit, and supported modalities. Unknown capability values remain unknown; do not assume support.
 
+The capabilities are read before the request: a provider that does not
+declare that it can call tools receives no tool schema, and a provider that
+does not declare that it can stream is asked for a completed response. The
+runtime never assumes a capability that the provider did not announce.
+
 ## Adapters
 Initial adapter candidates:
 - LapisLLM
@@ -30,6 +35,38 @@ emitted for a provider that has no native stream.
 
 ## Errors and retries
 Normalize authentication, rate-limit, timeout, invalid-request, unavailable-model, and provider-server errors. Retry only transient failures, with bounded backoff and no duplicate tool execution.
+
+The normalization is in the code: every adapter turns its failure into a
+`ProviderError` that carries a kind — `authentication`, `permission`,
+`rate_limit`, `timeout`, `invalid_request`, `unavailable_model`, `server`,
+`network` or `unknown`. The runtime reports the kind of the failure, so a
+refused key and a rate limit are told apart without reading the message of
+the provider. `isRetryableProviderError()` tells the failures that can be
+tried again: a rate limit, a failure of the provider, a timeout and a
+failure of the network. A refused key and a refused request are not
+retried: the same request would fail the same way.
+
+The body of the answer of a provider can repeat the key in the error: the
+adapter redacts it before the failure is built.
+
+## The fake provider
+The fake provider is the provider of the tests and of the `--provider fake`
+mode. It answers what the test wrote, without any key and without any
+network: a text, a list of calls of tool, a failure, or the events of a
+stream.
+
+The fake never builds a stream from a completed response. A stream is a list
+of events that the test writes, and the fake sends them as they are. A fake
+without a written stream has no stream at all, and it says so in its
+capabilities: the runtime then asks it for a completed response.
+
+## The contract of the providers
+Every provider answers in its own format, but the runtime sees one format: a
+text, a list of calls of tool, a usage and a reason to stop. The suite
+`tests/provider-contract.test.ts` runs the same expectations against every
+adapter, with a mocked HTTP answer: the normalization of the answer, the
+normalization of the failures, the redaction of the key and the declaration
+of the capabilities. No key and no network are needed.
 
 ## Credentials
 Load secrets from environment variables or an OS credential store. Never store them in repository config, session history, telemetry, or logs. Configuration files may contain environment-variable references, not secret values.

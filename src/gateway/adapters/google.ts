@@ -12,6 +12,7 @@ import type {
   StreamChunk,
   ToolSchema,
 } from '../contracts.js';
+import { providerErrorFrom, providerErrorFromStatus } from '../errors.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -226,16 +227,13 @@ export class GoogleProvider implements Provider {
 
       if (!response.ok) {
         const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Google API error (${response.status}): ${errorText}`);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
       }
 
       return await response.json();
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
   }
 
@@ -261,16 +259,13 @@ export class GoogleProvider implements Provider {
 
       if (!response.ok) {
         const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Google API error (${response.status}): ${errorText}`);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
       }
 
       return this.parseSSEStream(response.body!);
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
   }
 

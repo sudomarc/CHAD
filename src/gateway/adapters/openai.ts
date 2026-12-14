@@ -13,6 +13,7 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
+import { providerErrorFrom, providerErrorFromStatus } from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
@@ -199,16 +200,13 @@ export class OpenAIProvider implements Provider {
 
       if (!response.ok) {
         const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
       }
 
       return await response.json();
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
   }
 
@@ -235,16 +233,13 @@ export class OpenAIProvider implements Provider {
 
       if (!response.ok) {
         const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
       }
 
       return this.parseSSEStream(response.body!);
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
   }
 

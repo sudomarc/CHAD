@@ -16,11 +16,12 @@ export const REDACTED = '[REDACTED]';
 /**
  * The names of the fields that hold a secret.
  *
- * The same names are used by the patterns of the text and by the name of a
- * field of a structure: a field called `password` holds a secret, even when
- * its value does not look like one.
+ * A name can carry a prefix: the name of the variable of a provider is
+ * `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `NVIDIA_API_KEY`, and the name
+ * of the field of a tool call can be the same.
  */
-const SECRET_NAME = 'api[_-]?key|secret[_-]?key|access[_-]?token|password|passwd';
+const SECRET_NAME =
+  '(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|password|passwd)';
 
 /**
  * The patterns of the values that look like a secret.
@@ -41,7 +42,7 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
  * the field says what the value is. A field called `token` holds a token.
  */
 const SECRET_FIELD_NAME =
-  /^(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret)$/i;
+  /^(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret))$/i;
 
 /**
  * Whether a name of a field holds a secret.
@@ -62,17 +63,45 @@ export function isSecretField(name: string): boolean {
 export function redactSecrets(text: string): string {
   let redacted = text;
 
-  // A named value that is quoted: `"password": "value"`. The quotes are
-  // kept: the text can be JSON, and it must stay readable.
+  // The four cases of a named value are matched one by one.
+  //
+  // They are not merged into a single pattern on purpose: a pattern that
+  // accepts an optional quote between two repetitions of whitespace is
+  // quadratic when the text holds a long run of spaces without a separator.
+  // The text can come from a file of the workspace, and the redaction runs
+  // on the path of the persistence.
+
+  // The name and the value are between quotes: `"password": "value"`. The
+  // quotes are kept: the text can be JSON, and it must stay readable.
   redacted = redacted.replace(
-    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*["']?\\s*[:=]\\s*)(["'])([^"']*)\\3`, 'gi'),
-    (_match, name: string, separator: string, quote: string) =>
-      `${name}${separator}${quote}${REDACTED}${quote}`
+    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*)(["'])(\\s*[:=]\\s*)(["'])([^"']*)\\5`, 'gi'),
+    (
+      _match,
+      name: string,
+      space: string,
+      keyQuote: string,
+      separator: string,
+      valueQuote: string
+    ) => `${name}${space}${keyQuote}${separator}${valueQuote}${REDACTED}${valueQuote}`
   );
 
-  // A named value that is not quoted: `password=value`.
+  // The name is between quotes and the value is not: `"password": value`.
   redacted = redacted.replace(
-    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*[:=]\\s*)(\\S+)`, 'gi'),
+    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*)(["'])(\\s*[:=]\\s*)([^\\s"',;]+)`, 'gi'),
+    (_match, name: string, space: string, keyQuote: string, separator: string) =>
+      `${name}${space}${keyQuote}${separator}${REDACTED}`
+  );
+
+  // The name is not between quotes and the value is: `password: "value"`.
+  redacted = redacted.replace(
+    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*[:=]\\s*)(["'])([^"']*)\\3`, 'gi'),
+    (_match, name: string, separator: string, valueQuote: string) =>
+      `${name}${separator}${valueQuote}${REDACTED}${valueQuote}`
+  );
+
+  // Neither the name nor the value is between quotes: `password=value`.
+  redacted = redacted.replace(
+    new RegExp(`\\b(${SECRET_NAME})\\b(\\s*[:=]\\s*)([^\\s"',;]+)`, 'gi'),
     (_match, name: string, separator: string) => `${name}${separator}${REDACTED}`
   );
 

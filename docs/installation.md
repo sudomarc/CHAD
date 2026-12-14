@@ -227,6 +227,11 @@ chad session delete <id> --yes   # une session et ses tâches
 rm -rf .chad                     # toutes les sessions du répertoire courant
 ```
 
+Ferme les processus CHAD qui utilisent la base avant ces commandes, et
+relance-les ensuite : une interface ouverte garde l'identifiant de sa
+session, et une base supprimée pendant qu'elle est ouverte fait échouer les
+enregistrements qui suivent.
+
 Le dossier `.chad` est un état local : il ne doit pas être committe. Le dépôt
 de CHAD l'ignore déjà (`.chad/*.db`).
 

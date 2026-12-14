@@ -35,6 +35,16 @@ describe('redactSecrets', () => {
     expect(() => JSON.parse(redacted)).not.toThrow();
   });
 
+  it('hides a key whose name carries the name of a provider', () => {
+    // The name of the variable of a provider is `OPENAI_API_KEY`.
+    const text = 'OPENAI_API_KEY=ordinary-long-secret';
+
+    const redacted = redactSecrets(text);
+
+    expect(redacted).not.toContain('ordinary-long-secret');
+    expect(redacted).toContain(REDACTED);
+  });
+
   it('hides a key that is named between single quotes', () => {
     const redacted = redactSecrets("{'api_key': 'sk-abcdefghijklmnopqrstuvwxyz012345'}");
 
@@ -57,6 +67,18 @@ describe('redactSecrets', () => {
   it('keeps a text that holds no secret', () => {
     expect(redactSecrets('the answer is 42')).toBe('the answer is 42');
   });
+
+  it('does not take a long time on a text of spaces', () => {
+    // The text can come from a file of the workspace. A pattern that
+    // repartitions a long run of spaces is quadratic, and the redaction
+    // runs on the path of the persistence.
+    const text = `password${' '.repeat(64_000)}x`;
+
+    const started = Date.now();
+    redactSecrets(text);
+
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });
 
 describe('isSecretField', () => {
@@ -66,6 +88,8 @@ describe('isSecretField', () => {
     expect(isSecretField('api-key')).toBe(true);
     expect(isSecretField('access_token')).toBe(true);
     expect(isSecretField('token')).toBe(true);
+    // The name of the variable of a provider.
+    expect(isSecretField('OPENAI_API_KEY')).toBe(true);
   });
 
   it('does not take an ordinary field for a secret', () => {

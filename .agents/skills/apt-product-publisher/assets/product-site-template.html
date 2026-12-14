@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="{{SITE_LANGUAGE}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="{{THEME_COLOR}}">
+  <meta name="description" content="{{META_DESCRIPTION}}">
+  <link rel="canonical" href="{{CANONICAL_URL}}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{PRODUCT_NAME}} — {{TAGLINE}}">
+  <meta property="og:description" content="{{META_DESCRIPTION}}">
+  <meta property="og:url" content="{{CANONICAL_URL}}">
+  <meta property="og:image" content="{{SOCIAL_IMAGE_URL}}">
+  <title>{{PRODUCT_NAME}} — {{TAGLINE}}</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10151b;
+      --panel: #171e26;
+      --panel-strong: #1d2731;
+      --text: #edf2f7;
+      --muted: #a4b0bc;
+      --line: #2b3743;
+      --accent: {{ACCENT_COLOR}};
+      --accent-ink: #101820;
+      --warning: #f4cc83;
+      --radius: 18px;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: radial-gradient(circle at 78% 0%, #1d2b35 0, var(--bg) 42rem); color: var(--text); line-height: 1.6; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible { outline: 3px solid var(--warning); outline-offset: 3px; }
+    .wrap { width: min(1080px, calc(100% - 40px)); margin: 0 auto; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 22px 0; border-bottom: 1px solid var(--line); }
+    .brand { color: var(--text); font-weight: 850; letter-spacing: .02em; }
+    nav { display: flex; flex-wrap: wrap; gap: 18px; font-size: .92rem; }
+    .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 44px; align-items: center; padding: 76px 0 58px; }
+    .eyebrow { color: var(--muted); font-size: .86rem; }
+    h1 { margin: 16px 0; font-size: clamp(2.7rem, 6vw, 5rem); line-height: 1.04; letter-spacing: -.055em; }
+    h2 { margin: 0; font-size: clamp(1.65rem, 3vw, 2.2rem); letter-spacing: -.04em; }
+    h3 { margin: 0 0 8px; }
+    .lead { max-width: 620px; color: var(--muted); font-size: 1.12rem; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; margin-top: 26px; }
+    .button { display: inline-flex; align-items: center; justify-content: center; padding: 11px 17px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-weight: 800; }
+    .panel, .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+    .hero-panel { background: linear-gradient(145deg, var(--panel-strong), var(--panel)); box-shadow: 0 24px 80px #0005; }
+    .version { color: var(--muted); font-size: .82rem; text-transform: uppercase; letter-spacing: .1em; }
+    .terminal, .command { overflow-wrap: anywhere; background: #0b1015; border: 1px solid #29343f; border-radius: 11px; padding: 13px; color: #e4edf4; font: .86rem/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .terminal { margin-top: 16px; }
+    .terminal .prompt { color: var(--accent); }
+    section { padding: 48px 0; border-top: 1px solid var(--line); }
+    .section-head { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 22px; }
+    .section-copy, .muted { color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .step { margin-top: 15px; }
+    .step-label { display: block; color: var(--muted); font-size: .84rem; margin-bottom: 7px; }
+    .command-row { display: flex; gap: 8px; align-items: stretch; }
+    .command-row .command { flex: 1; min-width: 0; }
+    .copy { border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; background: var(--panel-strong); color: var(--text); cursor: pointer; }
+    .notice { border-left: 3px solid var(--warning); border-radius: 0 10px 10px 0; background: #292319; color: #f0dfc1; padding: 12px 14px; margin-top: 16px; }
+    .requirements { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    footer { border-top: 1px solid var(--line); padding: 26px 0 42px; color: var(--muted); font-size: .88rem; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
+    @media (max-width: 760px) {
+      .hero { grid-template-columns: 1fr; padding-top: 48px; gap: 24px; }
+      .section-head { display: block; }
+      .section-copy { margin-top: 10px; }
+      .grid, .requirements { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 460px) {
+      .wrap { width: min(100% - 26px, 1080px); }
+      nav { gap: 10px; font-size: .82rem; }
+      .command-row { display: block; }
+      .command-row .copy { margin-top: 7px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="brand" href="#top">{{PRODUCT_NAME}}</a>
+      <nav aria-label="Main navigation">
+        <a href="#install">Install</a>
+        <a href="#features">Features</a>
+        <a href="{{SOURCE_URL}}">Source</a>
+        <a href="{{RELEASES_URL}}">Releases</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero" style="border-top:0">
+        <div>
+          <p class="eyebrow">{{PRODUCT_CATEGORY}} · Debian / Ubuntu · {{SUPPORTED_ARCHITECTURES}}</p>
+          <h1>{{TAGLINE}}</h1>
+          <p class="lead">{{PRODUCT_SUMMARY}}</p>
+          <div class="actions">
+            <a class="button" href="#install">Install {{PRODUCT_NAME}}</a>
+            <a href="{{SOURCE_URL}}">Inspect the source ↗</a>
+          </div>
+        </div>
+        <aside class="panel hero-panel">
+          <div class="version">Current release</div>
+          <h2>{{PRODUCT_VERSION}}</h2>
+          <p class="muted">Native Debian package · {{SUPPORTED_ARCHITECTURES}}</p>
+          <div class="terminal">
+            <div><span class="prompt">$</span> sudo apt install {{PACKAGE_NAME}}</div>
+            <div><span class="prompt">$</span> {{BINARY_NAME}} --version</div>
+            <div>{{PRODUCT_VERSION}}</div>
+          </div>
+          <p class="muted">The install command works after the signed product repository has been configured below.</p>
+        </aside>
+      </section>
+
+      <section id="install">
+        <div class="section-head">
+          <h2>Install with APT</h2>
+          <p class="section-copy">Add the official signing key and package source once. Then use APT for future installs and updates.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h3>1. Check your architecture</h3>
+            <p class="muted">Supported architectures: {{SUPPORTED_ARCHITECTURES}}.</p>
+            <div class="command-row">
+              <code class="command">dpkg --print-architecture</code>
+              <button class="copy" type="button" data-copy="dpkg --print-architecture">Copy</button>
+            </div>
+          </article>
+          <article class="card">
+            <h3>2. Install the repository key</h3>
+            <p class="muted">The key is scoped to this repository, not added as a global trust key.</p>
+            <div class="step">
+              <span class="step-label">Create a keyring directory</span>
+              <div class="command-row">
+                <code class="command">sudo install -d -m 0755 /etc/apt/keyrings</code>
+                <button class="copy" type="button" data-copy="sudo install -d -m 0755 /etc/apt/keyrings">Copy</button>
+              </div>
+            </div>
+            <div class="step">
+              <span class="step-label">Download and dearmor the public key</span>
+              <div class="command-row">
+                <code class="command">curl -fsSL {{APT_KEY_URL}} | sudo gpg --dearmor --yes -o /etc/apt/keyrings/{{PACKAGE_NAME}}.gpg</code>
+                <button class="copy" type="button" data-copy="curl -fsSL {{APT_KEY_URL}} | sudo gpg --dearmor --yes -o /etc/apt/keyrings/{{PACKAGE_NAME}}.gpg">Copy</button>
+              </div>
+            </div>
+            <p class="muted">Published key fingerprint: <code>{{APT_KEY_FINGERPRINT}}</code>. Verify it through a separately trusted channel before first use.</p>
+          </article>
+          <article class="card">
+            <h3>3. Add the signed APT source</h3>
+            <div class="command-row">
+              <code class="command">echo "deb [arch={{APT_ARCH_LIST}} signed-by=/etc/apt/keyrings/{{PACKAGE_NAME}}.gpg] {{APT_REPOSITORY_URL}} {{APT_SUITE}} {{APT_COMPONENT}}" | sudo tee /etc/apt/sources.list.d/{{PACKAGE_NAME}}.list</code>
+              <button class="copy" type="button" data-copy='echo "deb [arch={{APT_ARCH_LIST}} signed-by=/etc/apt/keyrings/{{PACKAGE_NAME}}.gpg] {{APT_REPOSITORY_URL}} {{APT_SUITE}} {{APT_COMPONENT}}" | sudo tee /etc/apt/sources.list.d/{{PACKAGE_NAME}}.list'>Copy</button>
+            </div>
+          </article>
+          <article class="card">
+            <h3>4. Refresh and verify availability</h3>
+            <div class="command-row">
+              <code class="command">sudo apt update</code>
+              <button class="copy" type="button" data-copy="sudo apt update">Copy</button>
+            </div>
+            <div class="step">
+              <span class="step-label">The Candidate field must show a version</span>
+              <div class="command-row">
+                <code class="command">apt-cache policy {{PACKAGE_NAME}}</code>
+                <button class="copy" type="button" data-copy="apt-cache policy {{PACKAGE_NAME}}">Copy</button>
+              </div>
+            </div>
+          </article>
+        </div>
+        <div class="panel" style="margin-top:16px">
+          <h3>5. Install {{PRODUCT_NAME}}</h3>
+          <p class="muted">After the source is configured and a candidate version is available:</p>
+          <div class="command-row">
+            <code class="command">sudo apt install {{PACKAGE_NAME}}</code>
+            <button class="copy" type="button" data-copy="sudo apt install {{PACKAGE_NAME}}">Copy</button>
+          </div>
+          <div class="step">
+            <span class="step-label">Verify the installed program</span>
+            <div class="command-row">
+              <code class="command">{{BINARY_NAME}} --version</code>
+              <button class="copy" type="button" data-copy="{{BINARY_NAME}} --version">Copy</button>
+            </div>
+          </div>
+          <div class="notice">Never disable APT signature verification. Do not add this source with <code>trusted=yes</code> or use an unsigned repository.</div>
+        </div>
+      </section>
+
+      <section id="updates">
+        <div class="section-head">
+          <h2>Updates and removal</h2>
+          <p class="section-copy">APT manages the installed package and delivers later versions through the same signed source.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h3>Update</h3>
+            <div class="command-row"><code class="command">sudo apt update && sudo apt upgrade {{PACKAGE_NAME}}</code><button class="copy" type="button" data-copy="sudo apt update && sudo apt upgrade {{PACKAGE_NAME}}">Copy</button></div>
+          </article>
+          <article class="card">
+            <h3>Remove</h3>
+            <div class="command-row"><code class="command">sudo apt remove {{PACKAGE_NAME}}</code><button class="copy" type="button" data-copy="sudo apt remove {{PACKAGE_NAME}}">Copy</button></div>
+            <p class="muted">This removes the package. Explain separately what user data and configuration are retained.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="section-head">
+          <h2>What {{PRODUCT_NAME}} does</h2>
+          <p class="section-copy">{{FEATURES_INTRO}}</p>
+        </div>
+        <div class="requirements">
+          <article class="card"><h3>{{FEATURE_ONE_TITLE}}</h3><p class="muted">{{FEATURE_ONE_DESCRIPTION}}</p></article>
+          <article class="card"><h3>{{FEATURE_TWO_TITLE}}</h3><p class="muted">{{FEATURE_TWO_DESCRIPTION}}</p></article>
+          <article class="card"><h3>{{FEATURE_THREE_TITLE}}</h3><p class="muted">{{FEATURE_THREE_DESCRIPTION}}</p></article>
+        </div>
+      </section>
+
+      <section id="compatibility">
+        <div class="section-head">
+          <h2>Compatibility</h2>
+          <p class="section-copy">{{COMPATIBILITY_SUMMARY}}</p>
+        </div>
+        <div class="panel">
+          <p><strong>Supported distributions:</strong> {{SUPPORTED_DISTRIBUTIONS}}</p>
+          <p><strong>Architectures:</strong> {{SUPPORTED_ARCHITECTURES}}</p>
+          <p><strong>Dependencies:</strong> {{RUNTIME_DEPENDENCIES}}</p>
+          <p><strong>Known limitations:</strong> {{KNOWN_LIMITATIONS}}</p>
+          <p><strong>Security policy:</strong> <a href="{{SECURITY_URL}}">Report a vulnerability</a>.</p>
+        </div>
+      </section>
+
+      <section id="links">
+        <div class="section-head">
+          <h2>Documentation and releases</h2>
+          <p class="section-copy">Check the source, release history, licence, and support route before adopting the product.</p>
+        </div>
+        <div class="actions">
+          <a href="{{SOURCE_URL}}">Source repository ↗</a>
+          <a href="{{RELEASES_URL}}">Release history ↗</a>
+          <a href="{{DOCUMENTATION_URL}}">Documentation ↗</a>
+          <a href="{{LICENSE_URL}}">Licence ↗</a>
+          <a href="{{SUPPORT_URL}}">Support ↗</a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <strong>{{PRODUCT_NAME}}</strong> · {{FOOTER_PUBLISHER_TEXT}}
+      <div class="footer-links">
+        <a href="{{PRIVACY_URL}}">Privacy</a>
+        <a href="{{TERMS_URL}}">Terms</a>
+        <a href="{{LEGAL_NOTICE_URL}}">Legal notice</a>
+        <a href="{{SECURITY_URL}}">Security</a>
+        <a href="{{SOURCE_URL}}">Source</a>
+      </div>
+      <p>{{FOOTER_COPYRIGHT}}</p>
+    </footer>
+  </div>
+  <script>
+    document.querySelectorAll("button[data-copy]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const original = button.textContent;
+        try {
+          await navigator.clipboard.writeText(button.dataset.copy);
+          button.textContent = "Copied";
+        } catch {
+          button.textContent = "Copy unavailable";
+        }
+        window.setTimeout(() => { button.textContent = original; }, 1400);
+      });
+    });
+  </script>
+</body>
+</html>

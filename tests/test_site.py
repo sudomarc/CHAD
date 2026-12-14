@@ -42,6 +42,9 @@ class InstallationSiteTests(unittest.TestCase):
             self.assertIn("const aptEnabled = true;", rendered)
             self.assertIn("const packageAvailable = true;", rendered)
             self.assertNotIn("__CHAD_", rendered)
+            self.assertIn("sudo apt install chad", rendered)
+            self.assertIn("https://sudomarc.github.io/CHAD/", rendered)
+            self.assertNotIn("Guide d'installation Debian, Ubuntu et Python", rendered)
 
     def test_downloads_remain_hidden_when_an_architecture_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

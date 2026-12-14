@@ -2,7 +2,7 @@
 
 CHAD is a local-first, general-purpose software engineering agent designed to work inside arbitrary local repositories. It combines a TypeScript agent runtime, interactive terminal interface, provider-neutral model gateway, repository-aware tools, and explicit security controls.
 
-**Project status:** active development. Commands and integrations are documented only to the extent implemented and verified. The current Ink TUI is connected to the TypeScript runtime; remaining capability gaps are tracked in the roadmap and issues.
+**Project status:** active development. The TypeScript CLI, provider gateway, runtime, and tools are being implemented and verified. The Ink TUI is still under active integration; documented commands are limited to the behavior present on the default branch.
 
 ## Installation
 

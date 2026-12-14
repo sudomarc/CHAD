@@ -184,6 +184,42 @@ class StalledProvider implements Provider {
   }
 }
 
+/**
+ * Provider that announces a tool call and then waits.
+ *
+ * The user can cancel while the provider is still sending its answer: the
+ * announced call must not run.
+ */
+class SlowToolProvider implements Provider {
+  readonly name = 'slow-tool';
+
+  capabilitiesFor() {
+    return {
+      model: 'slow-tool-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    return { content: 'unused', toolCalls: [], stopReason: 'end_turn', model: 'slow-tool-model' };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    yield {
+      type: 'tool_call',
+      toolCall: { id: 'call-slow', name: 'echo', arguments: { text: 'should not run' } },
+    };
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    yield { type: 'content', text: 'too late' };
+  }
+}
+
 /** Provider whose stream fails in the middle of the answer. */
 class FailingStreamProvider implements Provider {
   readonly name = 'failing-stream';
@@ -605,6 +641,65 @@ describe('AgentLoop tool events', () => {
 
     const report = await running;
     expect(report.outcome).toBe('cancelled');
+  });
+
+  it('does not run a tool that was announced before the cancellation', async () => {
+    const task = new Task('task-cancelled-tool', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new SlowToolProvider(),
+      registry: createRegistry(),
+      model: 'slow-tool-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+    });
+
+    const running = loop.run();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    loop.cancel();
+
+    const report = await running;
+
+    expect(report.outcome).toBe('cancelled');
+    // The call did not run: its result is the cancellation.
+    expect(task.results[0]?.output).toBeUndefined();
+    expect(task.results[0]?.error).toMatch(/Cancelled/);
+  });
+
+  it('ends the run when the permission resolver fails', async () => {
+    const events: RuntimeEvent[] = [];
+    const task = new Task('task-resolver-error', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new ScriptedProvider([
+        response('calling', [{ id: 'call-1', name: 'echo', arguments: { text: 'hello' } }]),
+      ]),
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async () => {
+        throw new Error('the prompt is broken');
+      },
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('failed');
+    expect(report.error).toMatch(/the prompt is broken/);
+    // The run ends with a terminal event and every call has a result.
+    expect(events.filter((event) => event.type === 'task_failed')).toHaveLength(1);
+    expect(task.results[0]?.error).toMatch(/the prompt is broken/);
   });
 
   it('ends every run with exactly one terminal event', async () => {

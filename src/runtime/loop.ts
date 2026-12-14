@@ -283,12 +283,27 @@ export class AgentLoop implements EventEmitter {
         toolCalls: response.toolCalls,
       });
 
+      // The user can cancel while the response is streaming: no tool of a
+      // cancelled turn may start.
+      if (this.cancelled) {
+        await this.recordUnansweredCalls(response.toolCalls, 'Cancelled');
+        this.task.transition('cancelled');
+        return this.finish('cancelled', 'Cancelled');
+      }
+
       // ACT: Execute tool calls
       if (this.task.status !== 'running') {
         this.task.transition('running');
       }
 
       for (const [callIndex, toolCall] of response.toolCalls.entries()) {
+        // The cancellation can happen between two calls of the same batch.
+        if (this.cancelled) {
+          await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), 'Cancelled');
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
         this.toolCalls++;
         if (this.toolCalls > this.limits.maxToolCalls) {
           // Every announced call needs a result, otherwise the provider
@@ -381,7 +396,20 @@ export class AgentLoop implements EventEmitter {
             );
           }
 
-          const resolution = await this.options.permissionResolver(request);
+          let resolution: PermissionResolution;
+          try {
+            resolution = await this.options.permissionResolver(request);
+          } catch (error) {
+            // The resolver failed: the calls of the batch are recorded as
+            // unanswered, so the history stays valid and the run ends with a
+            // report instead of an exception.
+            const reason = `Permission request failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`;
+            await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), reason);
+            this.task.transition('failed');
+            return this.finish('failed', reason);
+          }
           permitted = resolution === 'allow';
 
           if (!permitted) {

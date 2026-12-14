@@ -2,7 +2,7 @@
  * Base tool implementation with workspace-boundary enforcement and Zod validation.
  */
 
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
@@ -81,6 +81,15 @@ export async function resolveCanonicalWithin(
     if (!isMissingFileError(error)) {
       throw error;
     }
+
+    // The target cannot be resolved: it is either a file that does not exist
+    // yet, or a symbolic link that points to nothing. A dangling link is not
+    // a new file: writing through it would create a file outside of the
+    // workspace.
+    if (await entryExists(target)) {
+      throw new WorkspaceEscapeError(target);
+    }
+
     // The file does not exist yet: its parent directory decides where the
     // file would be created.
     const parent = await realpath(dirname(target));
@@ -145,6 +154,24 @@ function isMissingFileError(error: unknown): boolean {
   return (
     typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
   );
+}
+
+/**
+ * Whether the entry of a path exists, without following its symbolic link.
+ *
+ * A dangling symbolic link has an entry: it is not a file that can be
+ * created.
+ */
+async function entryExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 // ============================================================================

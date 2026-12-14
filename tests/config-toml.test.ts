@@ -96,6 +96,58 @@ describe('scanTomlDocument', () => {
 
     expect(document.keys.map((item) => item.key)).toEqual(['notes']);
   });
+
+  it('keeps a # that is the content of a multi-line string', () => {
+    // The `#` is the content of the string: the closing delimiter must be
+    // found, and the tables that follow must not be lost.
+    const content = [
+      '[chad]',
+      "model = '''",
+      "name #'''",
+      'provider = "fake"',
+      '[other]',
+      'x = 1',
+    ].join('\n');
+
+    const document = scanTomlDocument(content);
+
+    expect(document.tables.map((table) => table.name)).toEqual(['chad', 'other']);
+    const model = document.keys.find((item) => item.key === 'model');
+    expect(model?.line).toBe(1);
+    expect(model?.endLine).toBe(2);
+  });
+
+  it('does not end an array on a bracket that is inside a multi-line string', () => {
+    const content = [
+      'notes = [',
+      "'''",
+      '] [chad] model = "decoy"',
+      "'''",
+      ']',
+      '[chad]',
+      'provider = "fake"',
+    ].join('\n');
+
+    const document = scanTomlDocument(content);
+
+    // The decoy is the content of the string: it is not a key.
+    expect(document.keys.filter((item) => item.key === 'model')).toEqual([]);
+    expect(document.tables.map((table) => table.name)).toEqual(['chad']);
+  });
+
+  it('keeps a # that follows an escaped quote', () => {
+    // The quote is escaped: the string continues, and the # is its content.
+    const content = ['[chad]', 'notes = "a \\" # b"', 'model = "fake"'].join('\n');
+
+    const document = scanTomlDocument(content);
+
+    const notes = document.keys.find((item) => item.key === 'notes');
+    expect(notes?.line).toBe(1);
+    expect(notes?.endLine).toBe(1);
+    expect(notes?.comment).toBe('');
+    // The key that follows is still found.
+    expect(document.keys.find((item) => item.key === 'model')?.line).toBe(2);
+  });
 });
 
 describe('setTomlTableKeys', () => {
@@ -364,5 +416,23 @@ describe('the writer with the values that span several lines', () => {
     const parsed = parseToml(content) as { chad?: { provider?: string; model?: string } };
     expect(parsed.chad?.provider).toBe('new-provider');
     expect(parsed.chad?.model).toBe('new-model');
+  });
+
+  it('keeps the other tables when a value contains a #', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', "model = '''", "name #'''", 'provider = "fake"', '[other]', 'x = 1', ''].join(
+        '\n'
+      ),
+      'utf-8'
+    );
+
+    await writeConfigValue(configPath, 'model', 'replacement');
+
+    const content = await readFile(configPath, 'utf-8');
+    const parsed = parseToml(content) as { chad?: { model?: string }; other?: { x?: number } };
+    expect(parsed.chad?.model).toBe('replacement');
+    expect(parsed.other?.x).toBe(1);
   });
 });

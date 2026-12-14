@@ -6,7 +6,12 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readConfigFile, saveProviderModel, writeConfigValue } from '../src/config/writer.js';
+import {
+  readConfigFile,
+  saveProviderModel,
+  saveProviderSelection,
+  writeConfigValue,
+} from '../src/config/writer.js';
 
 let workspace: string;
 
@@ -66,6 +71,72 @@ describe('saveProviderModel', () => {
     await expect(
       saveProviderModel({ configPath, provider: 'openai', model: 'gpt\ntest' })
     ).rejects.toThrow(/single-line/);
+  });
+});
+
+describe('saveProviderSelection', () => {
+  it('writes the provider and removes the model of the previous one', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(
+      configPath,
+      ['[chad]', 'provider = "fake"', 'model = "fake-model"', 'maxIterations = 7', ''].join('\n'),
+      'utf-8'
+    );
+
+    await saveProviderSelection({ configPath, provider: 'openai' });
+
+    const content = await readFile(configPath, 'utf-8');
+    expect(content).toContain('provider = "openai"');
+    // The model of the previous provider is removed: it would be sent to
+    // the new provider.
+    expect(content).not.toContain('model');
+    // The other settings keep their place.
+    expect(content).toContain('maxIterations = 7');
+  });
+
+  it('publishes the two changes in one replacement', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    await writeFile(configPath, '[chad]\nprovider = "fake"\nmodel = "fake-model"\n', 'utf-8');
+
+    // The file is replaced once: a reader never sees the new provider with
+    // the model of the previous one.
+    const before = await readFile(configPath, 'utf-8');
+    await saveProviderSelection({ configPath, provider: 'openai' });
+    const after = await readFile(configPath, 'utf-8');
+
+    expect(before).toContain('model = "fake-model"');
+    expect(after).not.toContain('model');
+  });
+
+  it('creates the file when it does not exist', async () => {
+    const configPath = join(workspace, 'chad.toml');
+
+    await saveProviderSelection({ configPath, provider: 'openai' });
+
+    const content = await readFile(configPath, 'utf-8');
+    expect(content).toContain('[chad]');
+    expect(content).toContain('provider = "openai"');
+  });
+
+  it('refuses an empty or multi-line provider', async () => {
+    const configPath = join(workspace, 'chad.toml');
+
+    await expect(saveProviderSelection({ configPath, provider: '  ' })).rejects.toThrow(
+      /must not be empty/
+    );
+    await expect(saveProviderSelection({ configPath, provider: 'open\nai' })).rejects.toThrow(
+      /single-line/
+    );
+  });
+
+  it('refuses to replace a file that cannot be parsed', async () => {
+    const configPath = join(workspace, 'chad.toml');
+    const broken = '[chad\nprovider = "openai"\n';
+    await writeFile(configPath, broken, 'utf-8');
+
+    await expect(saveProviderSelection({ configPath, provider: 'anthropic' })).rejects.toThrow();
+
+    expect(await readFile(configPath, 'utf-8')).toBe(broken);
   });
 });
 

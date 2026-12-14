@@ -3,6 +3,7 @@
  */
 
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
@@ -291,6 +292,16 @@ export class GlobTool extends BaseTool {
     args: z.infer<typeof GlobSchema>,
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
+    // The pattern is relative to the base directory: a pattern that walks
+    // out of it would return the names of the files of the machine.
+    if (!isSafeGlobPattern(args.pattern)) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Invalid pattern '${args.pattern}': the pattern must stay inside the workspace.`,
+      };
+    }
+
     const basePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
     const matches = await glob(args.pattern, {
       cwd: basePath,
@@ -305,6 +316,22 @@ export class GlobTool extends BaseTool {
       output: sorted.join('\n') || '(no matches)',
     };
   }
+}
+
+/**
+ * Whether a glob pattern stays inside its base directory.
+ *
+ * The base directory is not enough: the pattern itself can name an absolute
+ * path or walk to a parent directory.
+ */
+function isSafeGlobPattern(pattern: string): boolean {
+  if (pattern.trim() === '') {
+    return false;
+  }
+  if (isAbsolute(pattern)) {
+    return false;
+  }
+  return !pattern.split(/[/\\]/).includes('..');
 }
 
 // ============================================================================
@@ -355,11 +382,22 @@ export class GrepTool extends BaseTool {
 
     for (const file of files) {
       if (args.include && !new RegExp(args.include.replace(/\*/g, '.*')).test(file)) continue;
-      // A file that holds a secret is not searched: its content would be
-      // sent to the model.
+
+      // Every file that is opened is checked: the name of a link can hide a
+      // file of the workspace, and a link can point outside of it.
       if (isSecretPath(file)) continue;
+
+      let resolved: string;
       try {
-        const content = await readFile(file, 'utf-8');
+        resolved = await resolveCanonicalWithin(context.workspaceRoot, file);
+      } catch {
+        // The file is outside of the workspace: it is not searched.
+        continue;
+      }
+      if (isSecretPath(resolved)) continue;
+
+      try {
+        const content = await readFile(resolved, 'utf-8');
         const lines = content.split('\n');
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i]!;

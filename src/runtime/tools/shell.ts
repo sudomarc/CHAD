@@ -151,6 +151,16 @@ export class ShellTool extends BaseTool {
     timeoutSeconds = 30,
     abortSignal?: AbortSignal
   ): Promise<ToolResult> {
+    // The cancellation can happen while the working directory is resolved:
+    // the command must not start then.
+    if (abortSignal?.aborted) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: 'Command cancelled',
+      };
+    }
+
     return new Promise((resolve) => {
       const child = spawn(command, args, {
         cwd,

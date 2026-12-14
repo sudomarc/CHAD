@@ -4,8 +4,12 @@
  * The writer edits a configuration file in place: it keeps the comments, the
  * formatting and the tables it does not own. Finding a table or a key in the
  * raw text needs more than a regular expression — a table header can be
- * quoted, a header or a key can appear inside a multi-line string, and a
- * value can span several lines.
+ * quoted, a header or a key can appear inside a multi-line string, a `#` can
+ * be the content of a string, and a value can span several lines.
+ *
+ * The document is therefore read with a small state machine: the scanner
+ * knows when it is inside a string or inside a bracket, and a header or a key
+ * is only recognised outside of them.
  */
 
 /** A table header found in a TOML document. */
@@ -33,6 +37,8 @@ export interface TomlKey {
    * on several lines): the assignment then covers them all.
    */
   readonly endLine: number;
+  /** The comment that follows the value, with its `#`. */
+  readonly comment: string;
 }
 
 /** A parsed TOML document: its tables and its key assignments. */
@@ -93,118 +99,119 @@ function parseKeyAssignment(trimmed: string): KeyAssignment | undefined {
 }
 
 /**
- * Split a line into its content and its trailing comment.
+ * The state of a value that spans several lines.
  *
- * A `#` inside a string is not a comment.
+ * The scanner keeps it between two lines: a string that is not closed and an
+ * array that is not closed are continued by the next line.
  */
-function splitComment(line: string): { content: string; comment: string } {
-  let inBasic = false;
-  let inLiteral = false;
+interface ValueState {
+  /** The delimiter of the multi-line string that is open, if any. */
+  readonly openString?: string;
+  /** The number of brackets that are still open. */
+  readonly depth: number;
+}
 
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-
-    if (inBasic) {
-      if (char === '\\') {
-        index += 1;
-        continue;
-      }
-      if (char === '"') {
-        inBasic = false;
-      }
-      continue;
-    }
-
-    if (inLiteral) {
-      if (char === "'") {
-        inLiteral = false;
-      }
-      continue;
-    }
-
-    if (char === '"') {
-      inBasic = true;
-      continue;
-    }
-    if (char === "'") {
-      inLiteral = true;
-      continue;
-    }
-    if (char === '#') {
-      return { content: line.slice(0, index), comment: line.slice(index) };
-    }
-  }
-
-  return { content: line, comment: '' };
+/** The result of the scan of the value of a key. */
+interface ValueScan {
+  readonly state: ValueState;
+  /** The comment that follows the value. */
+  readonly comment: string;
+  /** Whether the value ends on the scanned line. */
+  readonly complete: boolean;
 }
 
 /**
- * How many brackets a line opens (a positive count) or closes (a negative
- * one), outside of the strings.
+ * Scan the value of a key, starting at the given position.
+ *
+ * The strings are skipped as a whole: a `#` inside a string is the content
+ * of the string, not the start of a comment. A multi-line string stays open
+ * until its delimiter is found, and the brackets are only counted outside of
+ * the strings.
  */
-function bracketDelta(line: string): number {
-  let delta = 0;
-  let inBasic = false;
-  let inLiteral = false;
+function scanValue(line: string, start: number, state: ValueState): ValueScan {
+  let openString = state.openString;
+  let depth = state.depth;
+  let position = start;
+  let comment = '';
 
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
+  // A string that was opened on a previous line: its content is the
+  // beginning of this line, up to its closing delimiter.
+  if (openString) {
+    const end = line.indexOf(openString, position);
+    if (end === -1) {
+      // The whole line is the content of the string.
+      return { state: { openString, depth }, comment: '', complete: false };
+    }
+    position = end + openString.length;
+    openString = undefined;
+  }
 
-    if (inBasic) {
-      if (char === '\\') {
-        index += 1;
+  while (position < line.length) {
+    const char = line[position];
+
+    if (char === '#') {
+      comment = line.slice(position);
+      position = line.length;
+      break;
+    }
+
+    if (char === '"' || char === "'") {
+      const delimiter = char.repeat(3);
+      if (line.startsWith(delimiter, position)) {
+        const end = line.indexOf(delimiter, position + delimiter.length);
+        if (end === -1) {
+          // The string continues on the next lines.
+          return { state: { openString: delimiter, depth }, comment: '', complete: false };
+        }
+        position = end + delimiter.length;
         continue;
       }
-      if (char === '"') {
-        inBasic = false;
+
+      // A string on one line: it ends at the next quote of the same kind.
+      // An escaped quote is the content of the string, not its end.
+      let end = position + 1;
+      while (end < line.length) {
+        if (char === '"' && line[end] === '\\') {
+          end += 2;
+          continue;
+        }
+        if (line[end] === char) {
+          break;
+        }
+        end += 1;
       }
+      position = end >= line.length ? line.length : end + 1;
       continue;
     }
 
-    if (inLiteral) {
-      if (char === "'") {
-        inLiteral = false;
-      }
+    if (char === '[' || char === '{') {
+      depth += 1;
+      position += 1;
       continue;
     }
 
-    if (char === '"') {
-      inBasic = true;
+    if (char === ']' || char === '}') {
+      depth -= 1;
+      position += 1;
       continue;
     }
-    if (char === "'") {
-      inLiteral = true;
-      continue;
-    }
-    if (char === '[') {
-      delta += 1;
-      continue;
-    }
-    if (char === ']') {
-      delta -= 1;
-    }
+
+    position += 1;
   }
 
-  return delta;
-}
-
-/** The delimiter of a multi-line string, when the value starts one. */
-function multilineStringDelimiter(value: string): string | undefined {
-  if (value.startsWith('"""')) {
-    return '"""';
-  }
-  if (value.startsWith("'''")) {
-    return "'''";
-  }
-  return undefined;
+  return {
+    state: { openString, depth },
+    comment,
+    complete: openString === undefined && depth <= 0,
+  };
 }
 
 /**
  * Parse the raw text of a TOML document.
  *
  * The headers and the keys that appear inside a multi-line string or inside
- * a multi-line array are ignored: a string that happens to contain `[chad]`
- * is not a table, and an array that contains `model = "x"` is not a key.
+ * a bracket are ignored: a string that happens to contain `[chad]` is not a
+ * table, and an array that contains `model = "x"` is not a key.
  */
 export function scanTomlDocument(content: string): TomlDocument {
   const lines = content.split('\n');
@@ -212,73 +219,64 @@ export function scanTomlDocument(content: string): TomlDocument {
   const keys: TomlKey[] = [];
   let currentTable = '';
 
+  /** The state of the value that is currently open. */
+  let state: ValueState = { depth: 0 };
+  /** The key whose value is open; it is recorded when the value ends. */
+  let pending: { key: string; line: number } | undefined;
+
   for (let index = 0; index < lines.length; index += 1) {
-    const startLine = index;
-    const line = lines[index] ?? '';
-    const { content: withoutComment } = splitComment(line);
-    const trimmed = withoutComment.trim();
+    const trimmed = (lines[index] ?? '').trim();
 
-    const header = parseTableHeader(trimmed);
-    if (header) {
-      tables.push({ name: header.name, headerLine: index, isArray: header.isArray });
-      currentTable = header.isArray ? '' : header.name;
+    // A line that continues a value: it cannot hold a header or a key.
+    const continuation = state.openString !== undefined || state.depth > 0;
+
+    if (!continuation) {
+      const header = parseTableHeader(trimmed);
+      if (header) {
+        tables.push({ name: header.name, headerLine: index, isArray: header.isArray });
+        currentTable = header.isArray ? '' : header.name;
+        continue;
+      }
+
+      const assignment = parseKeyAssignment(trimmed);
+      if (!assignment) {
+        continue;
+      }
+
+      pending = { key: assignment.key, line: index };
+      state = { depth: 0 };
+      const scan = scanValue(trimmed, assignment.valueStart, state);
+      state = scan.state;
+
+      if (scan.complete) {
+        keys.push({
+          table: currentTable,
+          key: pending.key,
+          line: index,
+          endLine: index,
+          comment: scan.comment,
+        });
+        pending = undefined;
+      }
       continue;
     }
 
-    const assignment = parseKeyAssignment(trimmed);
-    if (!assignment) {
-      continue;
+    const scan = scanValue(trimmed, 0, state);
+    state = scan.state;
+
+    if (scan.complete && pending) {
+      keys.push({
+        table: currentTable,
+        key: pending.key,
+        line: pending.line,
+        endLine: index,
+        comment: scan.comment,
+      });
+      pending = undefined;
     }
-
-    const value = trimmed.slice(assignment.valueStart).trim();
-    let endLine = index;
-
-    const delimiter = multilineStringDelimiter(value);
-    if (delimiter) {
-      // The value is a multi-line string when its delimiter is not closed on
-      // the same line.
-      if (!value.slice(delimiter.length).includes(delimiter)) {
-        endLine = findStringEnd(lines, index, delimiter);
-        index = endLine;
-      }
-    } else if (value.startsWith('[')) {
-      const depth = bracketDelta(value);
-      if (depth > 0) {
-        endLine = findArrayEnd(lines, index, depth);
-        index = endLine;
-      }
-    }
-
-    keys.push({ table: currentTable, key: assignment.key, line: startLine, endLine });
   }
 
   return { lines, tables, keys };
-}
-
-/** The line where a multi-line string is closed. */
-function findStringEnd(lines: readonly string[], start: number, delimiter: string): number {
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const { content } = splitComment(lines[index] ?? '');
-    if (content.includes(delimiter)) {
-      return index;
-    }
-  }
-  // The string is not closed: the document is invalid, but the value is
-  // considered to cover the rest of the file.
-  return lines.length - 1;
-}
-
-/** The line where a multi-line array is closed. */
-function findArrayEnd(lines: readonly string[], start: number, depth: number): number {
-  let current = depth;
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const { content } = splitComment(lines[index] ?? '');
-    current += bracketDelta(content);
-    if (current <= 0) {
-      return index;
-    }
-  }
-  return lines.length - 1;
 }
 
 /** Find the table headers of a TOML document. */
@@ -348,9 +346,9 @@ export function setTomlTableKeys(
     .sort((left, right) => right.existing.line - left.existing.line);
 
   for (const { existing, rendered } of replacements) {
-    const { comment } = splitComment(lines[existing.line] ?? '');
-    // A value that spans several lines is replaced by the new one.
-    const replacement = comment ? `${rendered} ${comment}` : rendered;
+    // A value that spans several lines is replaced by the new one, and the
+    // comment of the assignment is kept.
+    const replacement = existing.comment ? `${rendered} ${existing.comment}` : rendered;
     lines.splice(existing.line, existing.endLine - existing.line + 1, replacement);
   }
 
@@ -390,6 +388,29 @@ export function removeTomlTableKey(content: string, tableName: string, key: stri
   const lines = [...document.lines];
   lines.splice(target.line, target.endLine - target.line + 1);
   return joinLines(lines, content);
+}
+
+/**
+ * Set and remove the keys of a table in one edit.
+ *
+ * The configuration of a provider is published with a single replacement: a
+ * command that reads the file between the two edits would see a provider
+ * without its model.
+ */
+export function updateTomlTable(
+  content: string,
+  tableName: string,
+  values: Readonly<Record<string, string | number | boolean>>,
+  removedKeys: readonly string[],
+  renderValue: (key: string, value: string | number | boolean) => string
+): string {
+  let updated = setTomlTableKeys(content, tableName, values, renderValue);
+
+  for (const key of removedKeys) {
+    updated = removeTomlTableKey(updated, tableName, key);
+  }
+
+  return updated;
 }
 
 /** Join the lines, keeping the trailing newline of the original document. */

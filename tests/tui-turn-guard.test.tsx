@@ -7,7 +7,9 @@
  */
 
 import { render } from 'ink-testing-library';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Provider } from '../src/gateway/contracts.js';
+import { ProviderRegistryImpl, setProviderRegistry } from '../src/gateway/registry.js';
 import { TuiApp } from '../src/tui/app.js';
 
 vi.mock('../src/config/credentials.js', async (importOriginal) => {
@@ -22,6 +24,39 @@ vi.mock('../src/config/credentials.js', async (importOriginal) => {
     }),
   };
 });
+
+/**
+ * A provider that answers without any network call.
+ *
+ * The test must never reach a real API: the provider is replaced by this
+ * stub in the registry, so the turn cannot send a request even if a key is
+ * configured in the environment.
+ */
+class StubProvider implements Provider {
+  readonly name = 'anthropic' as const;
+
+  capabilitiesFor() {
+    return {
+      model: 'stub-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: false,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request() {
+    return {
+      content: 'stub answer',
+      toolCalls: [],
+      stopReason: 'end_turn' as const,
+      model: 'stub-model',
+    };
+  }
+}
 
 async function waitForFrame(
   lastFrame: () => string | undefined,
@@ -42,7 +77,21 @@ async function waitForFrame(
 }
 
 describe('the turn guard', () => {
+  afterEach(() => {
+    // The registry is a singleton: the real one is restored for the other
+    // tests of the file.
+    const registry = new ProviderRegistryImpl();
+    registry.initializeBuiltins();
+    setProviderRegistry(registry);
+  });
+
   it('refuses a second turn while the first one is being prepared', async () => {
+    // The provider of the registry answers without any network call.
+    const registry = new ProviderRegistryImpl();
+    registry.initializeBuiltins();
+    registry.register('anthropic', () => new StubProvider());
+    setProviderRegistry(registry);
+
     const { stdin, lastFrame } = render(
       <TuiApp workspaceRoot={process.cwd()} providerName="anthropic" model="claude-test" />
     );
@@ -63,5 +112,9 @@ describe('the turn guard', () => {
       value.includes('A turn is already running')
     );
     expect(frame).toContain('first task');
+
+    // The first turn must end before the test returns: no pending turn is
+    // left behind.
+    await waitForFrame(lastFrame, (value) => value.includes('stub answer'));
   });
 });

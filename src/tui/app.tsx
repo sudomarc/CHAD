@@ -16,7 +16,7 @@ import {
   resolveApiKey,
   writeCredential,
 } from '../config/credentials.js';
-import { removeConfigValue, saveProviderModel, writeConfigValue } from '../config/writer.js';
+import { saveProviderModel, saveProviderSelection } from '../config/writer.js';
 import { Task } from '../domain/contracts.js';
 import type { Message } from '../domain/contracts.js';
 import { fetchProviderCatalog } from '../gateway/catalog.js';
@@ -48,7 +48,14 @@ export interface TuiAppProps {
   readonly standalone?: boolean;
   /** Configuration file the provider and the model are written to. */
   readonly configPath?: string;
-  readonly createProvider?: (name: string) => Provider;
+  /**
+   * Build the provider of a turn.
+   *
+   * The factory can be asynchronous: the user can change the provider while
+   * it is built, and the turn then belongs to the provider that was
+   * selected when it started.
+   */
+  readonly createProvider?: (name: string) => Provider | Promise<Provider>;
   readonly fetchCatalog?: (provider: string) => Promise<ProviderCatalog>;
 }
 
@@ -75,6 +82,8 @@ export function TuiApp({
   const configQueueRef = useRef<Promise<void>>(Promise.resolve());
   /** Incremented for every catalogue request: the last one wins. */
   const catalogRequestRef = useRef(0);
+  /** Incremented for every provider selection: a turn belongs to one. */
+  const selectionRef = useRef(0);
 
   const [snapshot, setSnapshot] = useState(() => stateRef.current.snapshot);
   const [provider, setProvider] = useState(providerName);
@@ -157,6 +166,10 @@ export function TuiApp({
       }
       turnInFlightRef.current = true;
 
+      // The provider can change while the turn is prepared: the turn then
+      // belongs to the provider that was selected when it started.
+      const selection = selectionRef.current;
+
       try {
         store.addUserMessage(text);
         refresh();
@@ -194,6 +207,13 @@ export function TuiApp({
             refresh();
             return;
           }
+          if (selection !== selectionRef.current) {
+            // The provider changed while the credential was read: the prompt
+            // of the old provider would be the wrong one.
+            store.addError('The provider changed: the task was not started.');
+            refresh();
+            return;
+          }
           if (!available) {
             store.addError(`No API key for provider '${provider}'. Enter it to run the task.`);
             setApiKeyProvider(provider);
@@ -214,6 +234,14 @@ export function TuiApp({
               error instanceof Error ? error.message : String(error)
             }. Set ${provider.toUpperCase()}_API_KEY or choose another provider.`
           );
+          refresh();
+          return;
+        }
+
+        if (selection !== selectionRef.current) {
+          // The provider changed while it was built: the turn belongs to
+          // the provider that is current now.
+          store.addError('The provider changed: the task was not started.');
           refresh();
           return;
         }
@@ -326,10 +354,11 @@ export function TuiApp({
         if (modelName) {
           await saveProviderModel({ configPath, provider: providerName, model: modelName });
         } else {
-          await writeConfigValue(configPath, 'provider', providerName);
-          // The model of the previous provider does not belong to the new
-          // one: it is removed instead of being sent to the API.
-          await removeConfigValue(configPath, 'model');
+          // The provider and the removal of the model of the previous
+          // provider are published by one replacement: a command that reads
+          // the file between the two writes would send the model of the old
+          // provider to the new one.
+          await saveProviderSelection({ configPath, provider: providerName });
         }
       };
 
@@ -364,6 +393,16 @@ export function TuiApp({
         return;
       }
 
+      // A turn owns the input: a dialog that opens now would take the
+      // Escape key, which cancels the turn.
+      if (turnInFlightRef.current) {
+        store.addSystemMessage(
+          `The catalogue of '${providerName}' arrived while a task was running. Use /models when it is done.`
+        );
+        refresh();
+        return;
+      }
+
       if (catalog && catalog.models.length > 0) {
         setCatalog({ provider: providerName, models: catalog.models });
         return;
@@ -389,6 +428,10 @@ export function TuiApp({
 
       // The catalogue of the previous provider is obsolete from now on.
       catalogRequestRef.current += 1;
+
+      // The turn that is prepared belongs to the provider that was selected
+      // when it started: a change here cancels it.
+      selectionRef.current += 1;
 
       setProvider(providerName);
       store.setProvider(providerName);
@@ -491,24 +534,11 @@ export function TuiApp({
           store.addSystemMessage(`model: ${effectiveModel ?? '(not set)'}`);
           break;
 
-        case 'model-picker': {
-          const request = ++catalogRequestRef.current;
-          const loaded = await loadCatalog(provider);
-          if (request !== catalogRequestRef.current) {
-            // The provider changed while the catalogue was loading.
-            break;
-          }
-          if (!loaded) {
-            store.addError(`Could not load the model catalogue for '${provider}'.`);
-            break;
-          }
-          if (loaded.models.length === 0) {
-            store.addSystemMessage(loaded.warning ?? 'No models published for this provider.');
-            break;
-          }
-          setCatalog({ provider, models: loaded.models });
+        case 'model-picker':
+          // The same path as the catalogue of a provider: a late answer
+          // cannot open the list while a turn owns the input.
+          await openModelCatalog(provider);
           break;
-        }
 
         case 'model-select':
           setCurrentModel(action.model);
@@ -527,7 +557,7 @@ export function TuiApp({
     [
       effectiveModel,
       exit,
-      loadCatalog,
+      openModelCatalog,
       openProviderSelector,
       provider,
       refresh,

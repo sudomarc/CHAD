@@ -468,3 +468,107 @@ describe('TuiApp provider selection', () => {
     expect(frame).not.toContain('claude-late');
   });
 });
+
+describe('TuiApp turn and provider changes', () => {
+  it('abandons a turn whose provider changed while it was prepared', async () => {
+    // The provider is built slowly: the user changes the provider before
+    // the turn can start.
+    let releaseProvider: (() => void) | undefined;
+    const pendingProvider = new Promise<Provider>((resolve) => {
+      releaseProvider = () => resolve(new FakeProvider());
+    });
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="anthropic"
+        model="claude-test"
+        createProvider={async () => pendingProvider}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('summarise the project');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    // The turn is waiting for its provider: the provider is changed.
+    stdin.write('/provider fake');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+    await waitForFrame(lastFrame, (value) => value.includes("Provider set to 'fake'"));
+
+    releaseProvider?.();
+
+    const frame = await waitForFrame(lastFrame, (value) =>
+      value.includes('The provider changed: the task was not started')
+    );
+    // The turn of the old provider did not run.
+    expect(frame).not.toContain('ok');
+  });
+
+  it('does not open the model list when a late catalogue arrives during a turn', async () => {
+    let releaseCatalog: (() => void) | undefined;
+    const pendingCatalog = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+
+    let releaseProvider: (() => void) | undefined;
+    const pendingProvider = new Promise<Provider>((resolve) => {
+      releaseProvider = () => resolve(new FakeProvider());
+    });
+
+    const fetchCatalog = async (): Promise<ProviderCatalog> => {
+      await pendingCatalog;
+      return {
+        provider: 'fake',
+        providerName: 'Fake',
+        models: [
+          {
+            id: 'late-model',
+            name: 'Late model',
+            inputPrice: null,
+            outputPrice: null,
+            toolCall: false,
+            contextLimit: null,
+            priceStatus: 'free',
+          },
+        ],
+        liveInventoryVerified: null,
+        warning: null,
+      };
+    };
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="fake"
+        createProvider={async () => pendingProvider}
+        fetchCatalog={fetchCatalog}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('/models');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    // The catalogue is loading: a turn starts and owns the input.
+    stdin.write('a task');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    releaseCatalog?.();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const frame = lastFrame() ?? '';
+    // The list of the models must not take the input from the turn.
+    expect(frame).not.toContain('Select a model');
+    expect(frame).not.toContain('late-model');
+    expect(frame).toContain('arrived while a task was running');
+
+    // The turn is finished before the test returns.
+    releaseProvider?.();
+    await waitForFrame(lastFrame, (value) => value.includes('Task '));
+  });
+});

@@ -8,7 +8,7 @@
  */
 
 import { Box, Text, useInput } from 'ink';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SLASH_COMMANDS } from '../commands.js';
 
 interface InputProps {
@@ -20,6 +20,14 @@ interface InputProps {
   readonly disabledMessage?: string;
 }
 
+/** The text of the input and the position of the cursor in it. */
+interface InputState {
+  readonly value: string;
+  readonly cursor: number;
+}
+
+const EMPTY_STATE: InputState = { value: '', cursor: 0 };
+
 export function Input({
   onSubmit,
   disabled = false,
@@ -27,16 +35,32 @@ export function Input({
   history = [],
   disabledMessage,
 }: InputProps) {
-  const [value, setValue] = useState('');
-  const [cursor, setCursor] = useState(0);
+  const [state, setState] = useState<InputState>(EMPTY_STATE);
   const [historyIndex, setHistoryIndex] = useState(-1);
+
+  /**
+   * The current text, kept outside of the state of React.
+   *
+   * The handler of the keyboard is registered again at every render, and a
+   * text that is typed quickly can arrive before the render that follows a
+   * submit. The handler would then work on the value of the previous
+   * render: the text would be appended to a line that was already sent.
+   * The reference always holds the last value.
+   */
+  const stateRef = useRef<InputState>(EMPTY_STATE);
+
+  /** Apply a new state, and remember it for the next keystroke. */
+  const apply = useCallback((next: InputState) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
 
   // Reset the history cursor whenever the input is cleared.
   useEffect(() => {
-    if (value === '') {
+    if (state.value === '') {
       setHistoryIndex(-1);
     }
-  }, [value]);
+  }, [state.value]);
 
   const submit = useCallback(
     (raw: string) => {
@@ -45,11 +69,10 @@ export function Input({
         return;
       }
       onSubmit(trimmed);
-      setValue('');
-      setCursor(0);
+      apply(EMPTY_STATE);
       setHistoryIndex(-1);
     },
-    [disabled, onSubmit]
+    [apply, disabled, onSubmit]
   );
 
   useInput(
@@ -58,17 +81,22 @@ export function Input({
         return;
       }
 
+      // The current state is read from the reference: the handler can be
+      // the one of the previous render.
+      const current = stateRef.current;
+
       // Enter: a carriage return (terminals) or a line feed (some emulators,
       // pasted text).
       if (key.return || input === '\r' || input === '\n') {
-        submit(value);
+        submit(current.value);
         return;
       }
 
       // Pasted text containing a newline: keep the first line and submit it.
       if (input.length > 1 && /[\r\n]/.test(input)) {
         const [first = '', ...rest] = input.split(/[\r\n]+/);
-        const merged = value.slice(0, cursor) + first + value.slice(cursor);
+        const merged =
+          current.value.slice(0, current.cursor) + first + current.value.slice(current.cursor);
         const remainder = rest.join(' ').trim();
         submit(remainder.length > 0 ? `${merged} ${remainder}` : merged);
         return;
@@ -83,8 +111,7 @@ export function Input({
         const entry = history[nextIndex];
         if (entry !== undefined) {
           setHistoryIndex(nextIndex);
-          setValue(entry);
-          setCursor(entry.length);
+          apply({ value: entry, cursor: entry.length });
         }
         return;
       }
@@ -96,62 +123,67 @@ export function Input({
         const nextIndex = historyIndex - 1;
         setHistoryIndex(nextIndex);
         const entry = nextIndex < 0 ? undefined : history[nextIndex];
-        setValue(entry ?? '');
-        setCursor(entry?.length ?? 0);
+        apply({ value: entry ?? '', cursor: entry?.length ?? 0 });
         return;
       }
 
       // Cursor movement.
       if (key.leftArrow) {
-        setCursor((current) => Math.max(0, current - 1));
+        apply({ value: current.value, cursor: Math.max(0, current.cursor - 1) });
         return;
       }
 
       if (key.rightArrow) {
-        setCursor((current) => Math.min(value.length, current + 1));
+        apply({
+          value: current.value,
+          cursor: Math.min(current.value.length, current.cursor + 1),
+        });
         return;
       }
 
       // Deletion.
       if (key.backspace || key.delete) {
-        if (cursor === 0) {
+        if (current.cursor === 0) {
           return;
         }
-        setValue(value.slice(0, cursor - 1) + value.slice(cursor));
-        setCursor(cursor - 1);
+        apply({
+          value: current.value.slice(0, current.cursor - 1) + current.value.slice(current.cursor),
+          cursor: current.cursor - 1,
+        });
         return;
       }
 
       // Escape clears the current line.
       if (key.escape) {
-        setValue('');
-        setCursor(0);
+        apply(EMPTY_STATE);
         return;
       }
 
       // Tab completes a slash command.
       if (key.tab) {
-        const completion = completeSlashCommand(value);
+        const completion = completeSlashCommand(current.value);
         if (completion !== undefined) {
-          setValue(completion);
-          setCursor(completion.length);
+          apply({ value: completion, cursor: completion.length });
         }
         return;
       }
 
       // Regular character insertion.
       if (input.length > 0 && !key.ctrl && !key.meta) {
-        setValue(value.slice(0, cursor) + input + value.slice(cursor));
-        setCursor(cursor + input.length);
+        apply({
+          value:
+            current.value.slice(0, current.cursor) + input + current.value.slice(current.cursor),
+          cursor: current.cursor + input.length,
+        });
       }
     },
     { isActive: !disabled }
   );
 
-  const showSuggestions = value.startsWith('/') && !value.includes(' ');
+  const showSuggestions = state.value.startsWith('/') && !state.value.includes(' ');
   const suggestions = showSuggestions
     ? SLASH_COMMANDS.filter((command) =>
-        command.name.startsWith(value.slice(1).toLowerCase())
+        command.name.startsWith(state.value.slice(1).toLowerCase())
       ).slice(0, 6)
     : [];
 
@@ -170,13 +202,13 @@ export function Input({
         <Text color="cyan" bold>
           {'> '}
         </Text>
-        {value.length === 0 ? (
+        {state.value.length === 0 ? (
           <Text dimColor>{placeholder ?? 'Type a task and press Enter…'}</Text>
         ) : (
           <Text>
-            {value.slice(0, cursor)}
-            <Text inverse>{value[cursor] ?? ' '}</Text>
-            {value.slice(cursor + 1)}
+            {state.value.slice(0, state.cursor)}
+            <Text inverse>{state.value[state.cursor] ?? ' '}</Text>
+            {state.value.slice(state.cursor + 1)}
           </Text>
         )}
       </Box>

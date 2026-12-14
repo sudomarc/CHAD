@@ -2,13 +2,13 @@
  * Tool safeguards: workspace containment and the git command hardening.
  */
 
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolResult } from '../src/domain/contracts.js';
 import { WorkspaceEscapeError, resolveWithin } from '../src/runtime/tools/base.js';
-import { GrepTool, ReadTool, WriteTool } from '../src/runtime/tools/filesystem.js';
+import { GlobTool, GrepTool, ReadTool, WriteTool } from '../src/runtime/tools/filesystem.js';
 import { GitDiffTool, GitLogTool, GitStatusTool } from '../src/runtime/tools/git.js';
 import { ShellTool } from '../src/runtime/tools/shell.js';
 
@@ -75,7 +75,37 @@ describe('the filesystem tools', () => {
   });
 
   it('does not search the content of a file that holds a secret', async () => {
+    // The name is not hidden: the search would find the file without the
+    // filter of the protected names.
+    await writeFile(join(workspace, 'credentials.json'), 'API_KEY=super-secret\n', 'utf-8');
+    await writeFile(join(workspace, 'note.txt'), 'API_KEY=super-secret\n', 'utf-8');
+    const tool = new GrepTool();
+
+    const result = await tool.call({ pattern: 'super-secret' }, toolContext());
+
+    // The ordinary file is found, the protected one is not.
+    expect(result.output).toContain('note.txt');
+    expect(result.output).not.toContain('credentials.json');
+  });
+
+  it('does not search a file that a link points to outside the workspace', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'chad-outside-'));
+    try {
+      await writeFile(join(outside, 'private.txt'), 'private-content\n', 'utf-8');
+      await symlink(join(outside, 'private.txt'), join(workspace, 'alias.txt'));
+
+      const tool = new GrepTool();
+      const result = await tool.call({ pattern: 'private-content' }, toolContext());
+
+      expect(result.output).toBe('(no matches)');
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('does not search a file that a link points to a secret of the workspace', async () => {
     await writeFile(join(workspace, '.env'), 'API_KEY=super-secret\n', 'utf-8');
+    await symlink(join(workspace, '.env'), join(workspace, 'alias.txt'));
     const tool = new GrepTool();
 
     const result = await tool.call({ pattern: 'super-secret' }, toolContext());
@@ -139,6 +169,61 @@ describe('the filesystem tools', () => {
       await rm(outside, { recursive: true, force: true });
     }
   });
+
+  it('does not start a command that was cancelled before it ran', async () => {
+    const marker = join(workspace, 'started.txt');
+    const controller = new AbortController();
+    controller.abort();
+
+    const tool = new ShellTool();
+    const result = await tool.call(
+      { command: ['touch', marker] },
+      { workspaceRoot: workspace, abortSignal: controller.signal }
+    );
+
+    expect(result.error).toMatch(/cancelled/i);
+    // The process must not have started.
+    await expect(stat(marker)).rejects.toThrow();
+  });
+
+  it('refuses to write through a link that points to nothing', async () => {
+    // A dangling link is not a new file: writing through it would create a
+    // file outside of the workspace.
+    const outside = await mkdtemp(join(tmpdir(), 'chad-outside-'));
+    try {
+      await symlink(join(outside, 'missing.txt'), join(workspace, 'dangling'));
+
+      const tool = new WriteTool();
+      const result = await tool.call(
+        { path: 'dangling', content: 'written outside' },
+        toolContext()
+      );
+
+      expect(result.error).toMatch(/escapes workspace/i);
+      await expect(stat(join(outside, 'missing.txt'))).rejects.toThrow();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a glob pattern that leaves the workspace', async () => {
+    const tool = new GlobTool();
+
+    const parent = await tool.call({ pattern: '../**/*.ts' }, toolContext());
+    expect(parent.error).toMatch(/inside the workspace/i);
+
+    const absolute = await tool.call({ pattern: '/etc/*.conf' }, toolContext());
+    expect(absolute.error).toMatch(/inside the workspace/i);
+  });
+
+  it('finds the files of the workspace with an ordinary pattern', async () => {
+    await writeFile(join(workspace, 'main.ts'), 'export const a = 1;\n', 'utf-8');
+    const tool = new GlobTool();
+
+    const result = await tool.call({ pattern: '**/*.ts' }, toolContext());
+
+    expect(result.output).toContain('main.ts');
+  });
 });
 
 describe('git tools', () => {
@@ -201,5 +286,109 @@ describe('git tools', () => {
     const command = shell.commands[0] ?? [];
     expect(command).toContain('--format=medium');
     expect(command).not.toContain('--oneline');
+  });
+
+  it('excludes the protected files from the diff', async () => {
+    const shell = new RecordingShell();
+    const tool = new GitDiffTool(shell as unknown as ShellTool);
+
+    await tool.call({}, context);
+
+    const command = shell.commands[0] ?? [];
+    expect(command).toContain(':(exclude,top).env');
+    expect(command).toContain(':(exclude,top)**/.env');
+    expect(command).toContain(':(exclude,top)**/credentials.json');
+    expect(command).toContain(':(exclude,top)**/*.pem');
+    // The diff shows the whole repository, and not only the directory of
+    // the tool.
+    expect(command).toContain(':(top)**');
+  });
+
+  it('shows only the file that is asked for', async () => {
+    const shell = new RecordingShell();
+    const tool = new GitDiffTool(shell as unknown as ShellTool);
+
+    await tool.call({ file: 'src/index.ts' }, context);
+
+    const command = shell.commands[0] ?? [];
+    expect(command).toContain(':(top)src/index.ts');
+    // The whole repository is not shown: the paths are combined with a
+    // logical "or".
+    expect(command).not.toContain(':(top)**');
+  });
+
+  it('refuses to show the diff of a protected file', async () => {
+    const shell = new RecordingShell();
+    const tool = new GitDiffTool(shell as unknown as ShellTool);
+
+    const result = await tool.call({ file: '.env' }, context);
+
+    expect(result.error).toMatch(/secret/i);
+    expect(shell.commands).toHaveLength(0);
+  });
+
+  it('keeps the content of a protected file out of a real patch', async () => {
+    // The pathspecs are checked against a real repository: a file of secret
+    // that is tracked must not appear in the patch, at any depth.
+    const repository = await mkdtemp(join(tmpdir(), 'chad-git-'));
+    const shell = new ShellTool();
+    const tool = new GitDiffTool(shell);
+
+    try {
+      await mkdir(join(repository, 'nested'), { recursive: true });
+      await writeFile(join(repository, '.env'), 'API_KEY=old\n', 'utf-8');
+      await writeFile(join(repository, 'nested', 'credentials.json'), '{"key":"old"}\n', 'utf-8');
+      await writeFile(join(repository, 'main.ts'), 'export const a = 1;\n', 'utf-8');
+
+      await shell.call(
+        {
+          command: ['git', 'init', '-q', '.'],
+          cwd: repository,
+          timeoutSeconds: 10,
+        },
+        { workspaceRoot: repository, abortSignal: new AbortController().signal }
+      );
+      await shell.call(
+        {
+          command: ['git', 'add', '-A'],
+          cwd: repository,
+          timeoutSeconds: 10,
+        },
+        { workspaceRoot: repository, abortSignal: new AbortController().signal }
+      );
+      await shell.call(
+        {
+          command: [
+            'git',
+            '-c',
+            'user.email=chad@example.invalid',
+            '-c',
+            'user.name=chad',
+            'commit',
+            '-qm',
+            'initial',
+          ],
+          cwd: repository,
+          timeoutSeconds: 10,
+        },
+        { workspaceRoot: repository, abortSignal: new AbortController().signal }
+      );
+
+      await writeFile(join(repository, '.env'), 'API_KEY=new\n', 'utf-8');
+      await writeFile(join(repository, 'nested', 'credentials.json'), '{"key":"new"}\n', 'utf-8');
+      await writeFile(join(repository, 'main.ts'), 'export const a = 2;\n', 'utf-8');
+
+      const result = await tool.call(
+        { path: repository },
+        { workspaceRoot: repository, abortSignal: new AbortController().signal }
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.output).toContain('main.ts');
+      expect(result.output).not.toContain('API_KEY');
+      expect(result.output).not.toContain('credentials.json');
+    } finally {
+      await rm(repository, { recursive: true, force: true });
+    }
   });
 });

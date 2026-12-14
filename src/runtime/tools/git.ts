@@ -3,8 +3,8 @@
  */
 
 import { z } from 'zod';
-import type { ToolResult } from '../../domain/contracts.js';
-import { BaseTool } from './base.js';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
+import { BaseTool, isSecretPath } from './base.js';
 import type { ShellTool } from './shell.js';
 
 /**
@@ -29,6 +29,49 @@ const SAFE_GIT_CONFIG = [
   '-c',
   'log.showSignature=false',
 ];
+
+/**
+ * The paths that are excluded from a diff.
+ *
+ * A tracked `.env` with local changes appears in the patch of `git diff`.
+ * The read-only tools are allowed without a prompt, so the files that hold a
+ * secret are excluded from the patch: their content would end up in the
+ * context of the model.
+ */
+const PROTECTED_PATHS = [
+  '.env',
+  '.env.*',
+  '*.env',
+  '*.pem',
+  '*.key',
+  '*.p12',
+  '*.pfx',
+  '*.jks',
+  '*.keystore',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.htpasswd',
+  'credentials.json',
+  'secrets.json',
+];
+
+/**
+ * The pathspecs that exclude the protected files from a patch.
+ *
+ * The patterns are relative to the root of the repository. A path without a
+ * wildcard only matches the file of the root, and the recursive form does
+ * not match the root itself: both forms are therefore given for every
+ * pattern, so a protected file is excluded at any depth.
+ */
+const EXCLUDE_PATHS = PROTECTED_PATHS.flatMap((path) => [
+  `:(exclude,top)${path}`,
+  `:(exclude,top)**/${path}`,
+]);
 
 // ============================================================================
 // Git Status Tool
@@ -98,9 +141,22 @@ export class GitDiffTool extends BaseTool {
     args: z.infer<typeof GitDiffSchema>,
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
+    // A protected file is never patched: its content would be sent to the
+    // model.
+    if (args.file && isSecretPath(args.file)) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Refusing to show the diff of '${args.file}': the file may hold secrets.`,
+      };
+    }
+
     const cmd = ['git', ...SAFE_GIT_CONFIG, 'diff', '--no-ext-diff', '--no-textconv'];
     if (args.staged) cmd.push('--staged');
-    if (args.file) cmd.push('--', args.file);
+    // The paths are relative to the root of the repository: the diff shows
+    // the file that is asked for, or the whole repository, and the protected
+    // files are excluded from it.
+    cmd.push('--', args.file ? `:(top)${args.file}` : ':(top)**', ...EXCLUDE_PATHS);
 
     const result = await this.shell.call(
       { command: cmd, cwd: args.path, timeoutSeconds: this.spec.timeoutSeconds },

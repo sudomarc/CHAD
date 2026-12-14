@@ -65,7 +65,10 @@ that failed to parse. Repair or delete the file, then try again.
 A file that usually holds a secret (`.env`, a private key, a registry token)
 is never read by the tools: the read-only policy lets the model read the
 files of the workspace without a confirmation, and the content of such a file
-would end up in the context of the model.
+would end up in the context of the model. The read tool refuses them, the
+search tools skip them — the name and the canonical target of every file are
+checked, so an alias that points to a secret is skipped too — and they are
+excluded from the patches of `git diff`.
 
 ## Model selection
 Allow provider/model selection at session and task level. Routing by task type is a later capability and must remain transparent to the user.

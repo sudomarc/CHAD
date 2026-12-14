@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
-import { removeTomlTableKey, setTomlTableKeys } from './toml.js';
+import { removeTomlTableKey, setTomlTableKeys, updateTomlTable } from './toml.js';
 
 const _CONFIG_FILENAME = 'chad.toml';
 
@@ -121,6 +121,63 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
   await rename(tempPath, configPath);
 
   return configPath;
+}
+
+/**
+ * Remember a provider and remove the model of the previous one.
+ *
+ * Both edits are published by a single replacement of the file: a command
+ * that reads the configuration between the two writes would send the model
+ * of the old provider to the new one.
+ */
+export async function saveProviderSelection(options: {
+  readonly configPath: string;
+  readonly provider: string;
+}): Promise<string> {
+  const target = resolve(options.configPath);
+  const provider = options.provider.trim();
+
+  if (!provider) {
+    throw new Error('The provider name must not be empty.');
+  }
+  if (provider.includes('\n') || provider.includes('\r')) {
+    throw new Error('The provider name must be a single-line string.');
+  }
+
+  let existingContent = '';
+  let existingMode = 0o600;
+
+  try {
+    const stats = await stat(target);
+    existingMode = stats.mode & 0o777;
+    existingContent = await readFile(target, 'utf-8');
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    // The file does not exist yet: it is created with the provider.
+  }
+
+  // The file must be valid before it is edited: a malformed configuration is
+  // reported instead of being replaced.
+  if (existingContent.trim() !== '') {
+    parseToml(existingContent);
+  }
+
+  const newContent = updateTomlTable(
+    existingContent,
+    'chad',
+    { provider },
+    ['model'],
+    renderTomlValue
+  );
+
+  const tempPath = `${target}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(tempPath, newContent, { mode: existingMode, encoding: 'utf-8' });
+  await rename(tempPath, target);
+
+  return target;
 }
 
 /**

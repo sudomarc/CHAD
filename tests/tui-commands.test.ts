@@ -119,6 +119,13 @@ describe('resolveSlashCommand', () => {
     });
   });
 
+  it('keeps the spaces inside a quoted path', () => {
+    expect(resolveSlashCommand('/cd "/tmp/my  project"', context)).toEqual({
+      kind: 'cd',
+      path: '/tmp/my  project',
+    });
+  });
+
   it('removes the quotes around a path', () => {
     expect(resolveSlashCommand('/cd "/tmp/my project"', context)).toEqual({
       kind: 'cd',

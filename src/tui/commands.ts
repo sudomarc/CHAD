@@ -146,16 +146,16 @@ export function resolveSlashCommand(
     }
 
     case 'cd': {
-      if (!argument) {
+      // The path is read from the raw command, not from the tokens: a path
+      // that holds several spaces must keep them.
+      const path = unquote(rawArgument(input, 'cd'));
+      if (!path) {
         return {
           kind: 'error',
           message: 'Usage: /cd <path>. The path of the workspace of the tools.',
         };
       }
-      // The command is split on the spaces, so the parts of a path are
-      // joined back. The quotes around a path that holds spaces are
-      // removed: they are a way to write the path, not part of it.
-      return { kind: 'cd', path: unquote(parsed.args.join(' ')) };
+      return { kind: 'cd', path };
     }
 
     case 'config':
@@ -167,6 +167,22 @@ export function resolveSlashCommand(
         message: `Unknown command '/${parsed.name}'. Type /help for the command list.`,
       };
   }
+}
+
+/**
+ * The argument of a command, as it was written.
+ *
+ * The command is split on the spaces to find the name of the command and
+ * its arguments. A value that holds spaces must keep them: the raw text
+ * that follows the name of the command is returned here.
+ */
+function rawArgument(input: string, name: string): string {
+  const body = input.trim().slice(1);
+  const match = /^(\S+)\s*([\s\S]*)$/.exec(body);
+  if (!match || match[1]?.toLowerCase() !== name) {
+    return '';
+  }
+  return (match[2] ?? '').trim();
 }
 
 /**

@@ -150,22 +150,40 @@ export class SessionStore {
    *
    * `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table,
    * so databases created by an earlier version are migrated here.
+   *
+   * The read of the schema and the change that follows are held by a write
+   * lock: two processes that open the same database at the same time would
+   * otherwise both see the missing column, and the second one would fail
+   * with "duplicate column name".
    */
   private migrate(): void {
-    const columns = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{
-      name: string;
-    }>;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{
+        name: string;
+      }>;
 
-    if (!columns.some((column) => column.name === 'tool_calls')) {
-      this.db.exec('ALTER TABLE messages ADD COLUMN tool_calls TEXT');
-    }
+      if (!columns.some((column) => column.name === 'tool_calls')) {
+        this.db.exec('ALTER TABLE messages ADD COLUMN tool_calls TEXT');
+      }
 
-    const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{
-      name: string;
-    }>;
+      const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{
+        name: string;
+      }>;
 
-    if (!taskColumns.some((column) => column.name === 'resumed_at')) {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN resumed_at TEXT');
+      if (!taskColumns.some((column) => column.name === 'resumed_at')) {
+        this.db.exec('ALTER TABLE tasks ADD COLUMN resumed_at TEXT');
+      }
+
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // The transaction was already closed: the error that is reported is
+        // the one that caused it.
+      }
+      throw error;
     }
   }
 

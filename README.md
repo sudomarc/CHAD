@@ -26,6 +26,13 @@ Do not add an unsigned APT source or disable APT signature verification.
 
 The earlier Python-first architecture in ADR-0001 is historical and was superseded by ADR-0004. The remaining `src/chad/` Python tree and Python tests are legacy compatibility material during cleanup; they are not used by production builds or Debian packages. Python maintenance scripts are retained only for APT repository metadata/signing and installation-site generation.
 
+## Reusable agent skills
+
+- **APT Product Publisher**: [skill instructions](.agents/skills/apt-product-publisher/SKILL.md), [release checklist](.agents/skills/apt-product-publisher/references/apt-release-checklist.md), and [responsive product website template](.agents/skills/apt-product-publisher/assets/product-site-template.html).
+- Claude Code discovery mirror: `.claude/skills/apt-product-publisher/`.
+
+Use this workflow when creating a product that should be installable with `sudo apt install <package>`, including native Debian packages, a signed APT repository, CI publication, and its official installation website.
+
 ## Product principles
 
 1. The agent must inspect before it changes.

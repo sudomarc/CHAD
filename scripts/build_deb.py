@@ -95,16 +95,16 @@ def build_package(binary: Path, architecture: str, output_dir: Path, root: Path)
         executable.chmod(0o755)
 
         control = (
-            "Package: chad\\n"
-            f"Version: {package_version}\\n"
-            "Section: utils\\n"
-            "Priority: optional\\n"
-            f"Architecture: {architecture}\\n"
-            "Maintainer: CHAD maintainers <chad@localhost>\\n"
-            "Depends: libc6 (>= 2.17), libstdc++6\\n"
-            "Homepage: https://github.com/sudomarc/CHAD\\n"
-            "Description: Local-first software engineering agent\\n"
-            " Standalone TypeScript/Node.js CHAD executable.\\n"
+            "Package: chad\n"
+            f"Version: {package_version}\n"
+            "Section: utils\n"
+            "Priority: optional\n"
+            f"Architecture: {architecture}\n"
+            "Maintainer: CHAD maintainers <chad@localhost>\n"
+            "Depends: libc6 (>= 2.17), libstdc++6\n"
+            "Homepage: https://github.com/sudomarc/CHAD\n"
+            "Description: Local-first software engineering agent\n"
+            " Standalone TypeScript/Node.js CHAD executable.\n"
         )
         (control_dir / "control").write_text(control, encoding="utf-8")
 

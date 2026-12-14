@@ -47,9 +47,9 @@ program
   .command('tui')
   .description('Launch the terminal user interface')
   .option('--standalone', 'Run shell without runtime (for testing)')
-  .action(async (options) => {
+  .action(async () => {
     try {
-      await runTui(options);
+      await runTui();
     } catch (error) {
       console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
@@ -171,9 +171,9 @@ async function runTask(taskDescription: string, options: RunCommandOptions): Pro
 
   // Build limits
   const limits = {
-    maxIterations: parseInt(options.maxIterations, 10),
-    maxRequests: parseInt(options.maxRequests, 10),
-    maxToolCalls: parseInt(options.maxToolCalls, 10),
+    maxIterations: Number.parseInt(options.maxIterations, 10),
+    maxRequests: Number.parseInt(options.maxRequests, 10),
+    maxToolCalls: Number.parseInt(options.maxToolCalls, 10),
     maxWallClockSeconds: DEFAULT_LOOP_LIMITS.maxWallClockSeconds,
     maxOutputBytes: DEFAULT_LOOP_LIMITS.maxOutputBytes,
   };
@@ -229,14 +229,14 @@ async function runTask(taskDescription: string, options: RunCommandOptions): Pro
   process.exit(2);
 }
 
-async function runTui(options: any): Promise<void> {
+async function runTui(): Promise<void> {
   console.log('TUI not yet implemented. Use `chad run` for now.');
   process.exit(0);
 }
 
 async function configGet(key: string): Promise<void> {
   const config = await loadConfig({});
-  const value = (config as any)[key];
+  const value = Object.hasOwn(config, key) ? config[key as keyof typeof config] : undefined;
   if (value === undefined) {
     console.log(`Config key '${key}' not set`);
     process.exit(1);

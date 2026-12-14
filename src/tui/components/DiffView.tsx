@@ -8,6 +8,7 @@
  */
 
 import { Box, Text } from 'ink';
+import { useMemo } from 'react';
 import type { ToolDiff } from '../../domain/contracts.js';
 import { computeFileDiff } from '../../runtime/tools/diff.js';
 import type { DiffHunk, DiffLine } from '../../runtime/tools/diff.js';
@@ -31,11 +32,40 @@ export function DiffView({
   maxLines = DEFAULT_MAX_LINES,
   maxLineLength = DEFAULT_MAX_LINE_LENGTH,
 }: DiffViewProps) {
-  const fileDiff = computeFileDiff(diff.path, diff.before, diff.after, { maxLines });
+  // The diff is computed once per content: the transcript is redrawn at
+  // every chunk of the answer of the model, and the computation of the
+  // difference of two files is not free.
+  const fileDiff = useMemo(
+    () => computeFileDiff(diff.path, diff.before, diff.after, { maxLines }),
+    [diff.path, diff.before, diff.after, maxLines]
+  );
+
+  if (diff.beforeUnavailable) {
+    // The content before the change could not be read: the change cannot be
+    // shown, and the user must know why.
+    return (
+      <Box flexDirection="column" marginTop={1}>
+        <Text dimColor>diff: {diff.path} · the previous content could not be read</Text>
+        <Text color="yellow">…[the change is not shown: the file could not be read]</Text>
+      </Box>
+    );
+  }
 
   if (fileDiff.added === 0 && fileDiff.removed === 0) {
-    // The content did not change: there is nothing to show.
-    return null;
+    // The content did not change. The view is kept when the content was
+    // cut: the user must know that the view is not the whole file.
+    if (!diff.truncated) {
+      return null;
+    }
+
+    return (
+      <Box flexDirection="column" marginTop={1}>
+        <Text dimColor>diff: {diff.path} · the visible part did not change</Text>
+        <Text color="yellow">
+          …[the content of the file was truncated: the diff is not the whole file]
+        </Text>
+      </Box>
+    );
   }
 
   if (!expanded) {
@@ -44,6 +74,11 @@ export function DiffView({
         <Text dimColor>
           diff: {fileDiff.path} · +{fileDiff.added} -{fileDiff.removed} (ctrl+d to open)
         </Text>
+        {diff.truncated ? (
+          <Text color="yellow">
+            …[the content of the file was truncated: the diff is not the whole file]
+          </Text>
+        ) : null}
       </Box>
     );
   }
@@ -109,11 +144,26 @@ function DiffLineView({
 
   switch (line.kind) {
     case 'added':
-      return <Text color="green">+{text}</Text>;
+      return (
+        <Box flexDirection="column">
+          <Text color="green">+{text}</Text>
+          {line.noNewline ? <Text dimColor>\ No newline at end of file</Text> : null}
+        </Box>
+      );
     case 'removed':
-      return <Text color="red">-{text}</Text>;
+      return (
+        <Box flexDirection="column">
+          <Text color="red">-{text}</Text>
+          {line.noNewline ? <Text dimColor>\ No newline at end of file</Text> : null}
+        </Box>
+      );
     default:
-      return <Text dimColor> {text}</Text>;
+      return (
+        <Box flexDirection="column">
+          <Text dimColor> {text}</Text>
+          {line.noNewline ? <Text dimColor>\ No newline at end of file</Text> : null}
+        </Box>
+      );
   }
 }
 

@@ -159,8 +159,10 @@ diff: src/index.ts · +2 -1 (ctrl+d to open)
 
 Un diff trop long est coupé : la vue indique le nombre de lignes laissées de
 côté, et le contenu du fichier est lui-même coupé au-delà d'une certaine
-taille, avec un marqueur explicite. Le contenu des fichiers n'est pas envoyé
-au modèle : la conversation ne porte que le résumé de l'appel d'outil.
+taille, avec un marqueur explicite. Le diff n'est pas envoyé au modèle :
+pour `write`, `edit` et `multi_edit`, la conversation ne porte que le résumé
+de l'appel d'outil. L'outil `read`, lui, renvoie le contenu du fichier au
+modèle — c'est son rôle.
 
 Sans fournisseur explicitement configuré, CHAD utilise son fournisseur fictif déterministe de test. Pour appeler un vrai modèle, choisis le fournisseur dans la TUI ou configure un fournisseur dans `chad.toml`, puis fournis la clé API. Ne committe jamais une clé API et ne la partage pas dans un dépôt ou un journal.
 

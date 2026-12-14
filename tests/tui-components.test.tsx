@@ -140,6 +140,39 @@ describe('DiffView', () => {
 
     expect(lastFrame()).toContain('the content of the file was truncated');
   });
+
+  it('keeps the warning when the visible part did not change', () => {
+    // The change is beyond the part of the file that was captured: the view
+    // must say so instead of hiding everything.
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\n', after: 'one\n', truncated: true }} />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('diff: a.txt');
+    expect(frame).toContain('the content of the file was truncated');
+  });
+
+  it('says when the content before the change could not be read', () => {
+    const { lastFrame } = render(
+      <DiffView
+        diff={{ path: 'a.txt', before: '', after: 'one\n', beforeUnavailable: true }}
+        expanded
+      />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('could not be read');
+    expect(frame).not.toContain('+one');
+  });
+
+  it('shows the marker of a file that is not closed by a newline', () => {
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\ntwo', after: 'one\nTWO' }} expanded />
+    );
+
+    expect(lastFrame()).toContain('No newline at end of file');
+  });
 });
 
 describe('StatusBar', () => {

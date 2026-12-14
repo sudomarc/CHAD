@@ -16,8 +16,8 @@ import { BaseTool, isMissingFileError, isSecretPath, resolveCanonicalWithin } fr
  *
  * The diff shows the content before and after the change: a file of several
  * megabytes would fill the screen and the memory of the interface. The
- * content is cut with an explicit marker, so the user knows that the view is
- * not the whole file.
+ * content is cut at this limit, on both sides of the change, so the two
+ * sides always hold the same part of the file.
  */
 const MAX_DIFF_CONTENT_CHARS = 64_000;
 
@@ -35,8 +35,22 @@ interface FileContent {
  *
  * The content is bounded here, at the place where it is captured: the
  * interface receives a change it can show without reading the file again.
+ *
+ * The content before the change can be missing: a file that cannot be read
+ * can still be written. The change then says that the previous content is
+ * unknown, instead of showing an empty file that was never there.
  */
-function buildDiff(path: string, before: FileContent, after: FileContent): ToolDiff {
+function buildDiff(path: string, before: FileContent | null, after: FileContent): ToolDiff {
+  if (!before) {
+    return {
+      path,
+      before: '',
+      after: after.content,
+      truncated: after.truncated,
+      beforeUnavailable: true,
+    };
+  }
+
   return {
     path,
     before: before.content,
@@ -45,29 +59,52 @@ function buildDiff(path: string, before: FileContent, after: FileContent): ToolD
   };
 }
 
-/** Cut a content that is too large, with an explicit marker. */
+/**
+ * Cut a content that is too large.
+ *
+ * The marker of the cut is not part of the content: it would be compared
+ * with the other side of the change, and the cut would look like a change
+ * of the file. The fact that the content is cut is carried beside it.
+ */
 function boundContent(content: string): FileContent {
   if (content.length <= MAX_DIFF_CONTENT_CHARS) {
     return { content, truncated: false };
   }
 
-  const omitted = content.length - MAX_DIFF_CONTENT_CHARS;
-  return {
-    content: `${content.slice(0, MAX_DIFF_CONTENT_CHARS)}\n…[content truncated: ${omitted} more characters]`,
-    truncated: true,
-  };
+  return { content: cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS), truncated: true };
+}
+
+/**
+ * Cut a text at a limit, without splitting a character.
+ *
+ * A character that needs two units is kept whole: a cut in the middle of it
+ * would leave a piece of a character in the content.
+ */
+function cutAtCharacter(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+
+  const code = text.charCodeAt(limit - 1);
+  const isHighSurrogate = code >= 0xd800 && code <= 0xdbff;
+  return text.slice(0, isHighSurrogate ? limit - 1 : limit);
 }
 
 /**
  * Read the content of a file before a change.
  *
  * A file that does not exist yet has no content: the change then shows every
- * line as added. Only the beginning of a large file is read: the change is
- * cut anyway, and a file of several megabytes must not fill the memory of
- * the process. The part that was not read is marked: the user must know
- * that the view is not the whole file.
+ * line as added.
+ *
+ * Only the beginning of a large file is read: the change is cut anyway, and
+ * a file of several megabytes must not fill the memory of the process. The
+ * cut is at the same place as the one of the new content, so the two sides
+ * of the change hold the same part of the file.
+ *
+ * A file that cannot be read gives `null`: the write must not fail because
+ * the diff cannot be computed.
  */
-async function readExistingContent(filePath: string): Promise<FileContent> {
+async function readExistingContent(filePath: string): Promise<FileContent | null> {
   let handle: FileHandle;
   try {
     handle = await open(filePath, 'r');
@@ -75,28 +112,43 @@ async function readExistingContent(filePath: string): Promise<FileContent> {
     if (isMissingFileError(error)) {
       return { content: '', truncated: false };
     }
-    throw error;
+    // The file exists but cannot be read: the change is still written.
+    return null;
   }
 
   try {
-    // One byte more than the limit: it tells the caller that the file is
-    // larger than what was read.
-    const buffer = Buffer.alloc(MAX_DIFF_CONTENT_CHARS + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    // The decoder keeps a character that is cut by the limit instead of
-    // replacing it: the end of the content is a character, not a piece of
-    // one.
     const decoder = new StringDecoder('utf-8');
-    const content = decoder.write(buffer.subarray(0, bytesRead));
+    const buffer = Buffer.alloc(16 * 1024);
+    let content = '';
+    let truncated = false;
 
-    if (bytesRead <= MAX_DIFF_CONTENT_CHARS) {
-      return { content, truncated: false };
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+
+      // The decoder keeps a character that is cut by a chunk of the read
+      // instead of replacing it: the end of the content is a character, not
+      // a piece of one.
+      content += decoder.write(buffer.subarray(0, bytesRead));
+
+      if (content.length > MAX_DIFF_CONTENT_CHARS) {
+        content = cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS);
+        truncated = true;
+        break;
+      }
     }
 
-    return {
-      content: `${content}\n…[content truncated: the rest of the file was not read]`,
-      truncated: true,
-    };
+    if (!truncated) {
+      content += decoder.end();
+      if (content.length > MAX_DIFF_CONTENT_CHARS) {
+        content = cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS);
+        truncated = true;
+      }
+    }
+
+    return { content, truncated };
   } finally {
     await handle.close();
   }

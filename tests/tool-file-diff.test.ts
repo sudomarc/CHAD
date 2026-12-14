@@ -5,7 +5,7 @@
  * the real content of the file before and after the change.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -55,9 +55,11 @@ describe('WriteTool', () => {
     const tool = new WriteTool();
     const result = await tool.call({ path: 'big.txt', content: 'x'.repeat(100_000) }, context());
 
+    // The fact that the content is cut is carried beside the content, not
+    // inside it: a marker in the text would look like a change of the file.
     expect(result.diff?.truncated).toBe(true);
-    expect(result.diff?.after).toContain('content truncated');
-    expect(result.diff?.after.length).toBeLessThan(100_000);
+    expect(result.diff?.after).not.toContain('content truncated');
+    expect(result.diff?.after.length).toBe(64_000);
   });
 
   it('cuts the content of a large file that is overwritten', async () => {
@@ -67,14 +69,14 @@ describe('WriteTool', () => {
     const result = await tool.call({ path: 'big.txt', content: 'small\n' }, context());
 
     expect(result.diff?.truncated).toBe(true);
-    expect(result.diff?.before).toContain('content truncated');
+    expect(result.diff?.before).not.toContain('content truncated');
     // Only the beginning of the file is read: the whole file is not loaded.
-    expect(result.diff?.before.length).toBeLessThan(70_000);
+    expect(result.diff?.before.length).toBeLessThanOrEqual(64_000);
   });
 
   it('keeps a character that is cut by the limit whole', async () => {
     // The limit falls in the middle of a character of several bytes.
-    const filler = 'é'.repeat(40_000);
+    const filler = 'é\n'.repeat(32_001);
     await writeFile(join(workspace, 'big.txt'), filler, 'utf-8');
 
     const tool = new WriteTool();
@@ -82,10 +84,75 @@ describe('WriteTool', () => {
 
     // The character is not replaced by the mark of an incomplete sequence.
     expect(result.diff?.before).not.toContain('�');
-    expect(result.diff?.before).toContain('é'.repeat(30_000));
-    // The part of the file that was not read is marked.
+    expect(result.diff?.before.length).toBeLessThanOrEqual(64_000);
+    // The part of the file that was not read is marked beside the content.
     expect(result.diff?.truncated).toBe(true);
-    expect(result.diff?.before).toContain('the rest of the file was not read');
+    expect(result.diff?.before).not.toContain('the rest of the file was not read');
+  });
+
+  it('keeps a character of two units whole when the limit falls in the middle of it', async () => {
+    // The limit falls between the two units of a character.
+    const filler = `${'a'.repeat(63_999)}😀tail`;
+    await writeFile(join(workspace, 'big.txt'), filler, 'utf-8');
+
+    const tool = new WriteTool();
+    const result = await tool.call({ path: 'big.txt', content: 'small\n' }, context());
+
+    expect(result.diff?.before).not.toContain('�');
+    // The character is either whole or absent: a half of it would be a
+    // broken text.
+    expect(result.diff?.before).not.toContain('\uD83D');
+    expect(result.diff?.truncated).toBe(true);
+  });
+
+  it('cuts the two sides at the same place', async () => {
+    // The file holds more characters than the limit: the two sides must be
+    // cut at the same character, or the tail of the file would look like a
+    // change.
+    const content = 'é\n'.repeat(32_001);
+    await writeFile(join(workspace, 'big.txt'), content, 'utf-8');
+
+    const tool = new WriteTool();
+    const result = await tool.call({ path: 'big.txt', content }, context());
+
+    expect(result.diff?.truncated).toBe(true);
+    expect(result.diff?.before).toBe(result.diff?.after);
+  });
+
+  it('does not show the tail of a file as a change', async () => {
+    // The file holds more bytes than the limit but fewer characters: the
+    // two sides must be cut on the characters, or the tail would look like
+    // an addition.
+    const content = 'é\n'.repeat(21_400);
+    await writeFile(join(workspace, 'big.txt'), content, 'utf-8');
+
+    const tool = new WriteTool();
+    const result = await tool.call({ path: 'big.txt', content }, context());
+
+    expect(result.diff?.before).toBe(result.diff?.after);
+    expect(result.diff?.truncated).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('writes a file whose content cannot be read', async () => {
+    const path = join(workspace, 'locked.txt');
+    await writeFile(path, 'secret\n', 'utf-8');
+    // The file can be written but not read.
+    await chmod(path, 0o200);
+
+    try {
+      const tool = new WriteTool();
+      const result = await tool.call({ path: 'locked.txt', content: 'new\n' }, context());
+
+      // The write is not refused because the change could not be
+      // computed: the change then says that the previous content is
+      // unknown.
+      expect(result.error).toBeUndefined();
+      expect(result.diff?.beforeUnavailable).toBe(true);
+    } finally {
+      await chmod(path, 0o600);
+    }
+
+    expect(await readFile(path, 'utf-8')).toBe('new\n');
   });
 });
 

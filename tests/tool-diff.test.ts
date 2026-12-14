@@ -98,10 +98,129 @@ describe('computeFileDiff', () => {
     expect(diff.removed).toBe(2);
   });
 
-  it('does not report a trailing newline as a change', () => {
+  it('reports the removal of the last newline of a file', () => {
     const diff = computeFileDiff('a.txt', 'one\ntwo', 'one\ntwo\n');
+
+    // The lines are the same: only the newline that closes the last one is
+    // different. The change is shown anyway, otherwise the interface would
+    // say that nothing changed.
+    expect(diff.added).toBe(1);
+    expect(diff.removed).toBe(1);
+
+    const lines = diff.hunks.flatMap((hunk) => hunk.lines);
+    const removed = lines.find((line) => line.kind === 'removed');
+    const added = lines.find((line) => line.kind === 'added');
+
+    expect(removed?.text).toBe('two');
+    expect(removed?.noNewline).toBe(true);
+    expect(added?.text).toBe('two');
+    // The new side is closed by a newline: it carries no marker.
+    expect(added?.noNewline).toBeUndefined();
+  });
+
+  it('marks the last line of a file that is not closed by a newline', () => {
+    // The last line of the new file is not closed by a newline: the marker
+    // of the unified format is written under it, even when the line itself
+    // did not change.
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', 'one');
+
+    const lines = diff.hunks.flatMap((hunk) => hunk.lines);
+    const added = lines.find((line) => line.kind === 'added');
+    const context = lines.find((line) => line.kind === 'context');
+
+    expect(added?.text).toBe('one');
+    expect(added?.noNewline).toBe(true);
+    // The line of the old file that was removed is closed by a newline.
+    expect(context).toBeUndefined();
+  });
+
+  it('marks the last line when neither file is closed by a newline', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo', 'ONE\ntwo');
+
+    const lines = diff.hunks.flatMap((hunk) => hunk.lines);
+    const context = lines.find((line) => line.kind === 'context');
+
+    expect(context?.text).toBe('two');
+    expect(context?.noNewline).toBe(true);
+  });
+
+  it('reports no change when both contents end the same way', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', 'one\ntwo\n');
 
     expect(diff.added).toBe(0);
     expect(diff.removed).toBe(0);
+  });
+
+  it('gives the position of a file that is created', () => {
+    const diff = computeFileDiff('a.txt', '', 'one\ntwo\n');
+
+    // The unified format starts a created file at the line zero of the old
+    // side.
+    expect(diff.hunks[0]?.oldStart).toBe(0);
+    expect(diff.hunks[0]?.oldCount).toBe(0);
+    expect(diff.hunks[0]?.newStart).toBe(1);
+    expect(diff.hunks[0]?.newCount).toBe(2);
+  });
+
+  it('gives the position of a file that is emptied', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', '');
+
+    expect(diff.hunks[0]?.oldStart).toBe(1);
+    expect(diff.hunks[0]?.oldCount).toBe(2);
+    expect(diff.hunks[0]?.newStart).toBe(0);
+    expect(diff.hunks[0]?.newCount).toBe(0);
+  });
+
+  it('gives the position of an insertion in the middle of a file', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', 'one\nnew\ntwo\n', { context: 0 });
+
+    // The old side has no line: the position is the line before the
+    // insertion.
+    expect(diff.hunks[0]?.oldStart).toBe(1);
+    expect(diff.hunks[0]?.oldCount).toBe(0);
+    expect(diff.hunks[0]?.newStart).toBe(2);
+    expect(diff.hunks[0]?.newCount).toBe(1);
+  });
+
+  it('gives the position of an insertion after two lines', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', 'one\ntwo\nnew\n', { context: 0 });
+
+    expect(diff.hunks[0]?.oldStart).toBe(2);
+    expect(diff.hunks[0]?.oldCount).toBe(0);
+    expect(diff.hunks[0]?.newStart).toBe(3);
+    expect(diff.hunks[0]?.newCount).toBe(1);
+  });
+
+  it('gives the position of the new side of a hunk that starts with a removed line', () => {
+    const before = '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n';
+    const after = 'X\n2\n3\n4\n5\n6\n7\n8\n9\nY\n';
+    const diff = computeFileDiff('a.txt', before, after);
+
+    // The first hunk starts with a removed line: the new side still starts
+    // at the first line of the file.
+    expect(diff.hunks[0]?.oldStart).toBe(1);
+    expect(diff.hunks[0]?.oldCount).toBe(4);
+    expect(diff.hunks[0]?.newStart).toBe(1);
+    expect(diff.hunks[0]?.newCount).toBe(4);
+  });
+
+  it('gives the position of the old side of a hunk that starts with an added line', () => {
+    const diff = computeFileDiff('a.txt', 'one\ntwo\n', 'new\none\ntwo\n');
+
+    expect(diff.hunks[0]?.oldStart).toBe(1);
+    expect(diff.hunks[0]?.oldCount).toBe(2);
+    expect(diff.hunks[0]?.newStart).toBe(1);
+    expect(diff.hunks[0]?.newCount).toBe(3);
+  });
+
+  it('does not exceed the limits of the runtime with a large change', () => {
+    // The change is larger than the number of arguments a spread can take.
+    const before = `x${'\n'.repeat(63_998)}y`;
+    const after = `z${'\n'.repeat(63_998)}w`;
+
+    const diff = computeFileDiff('a.txt', before, after);
+
+    expect(diff.added).toBe(63_999);
+    expect(diff.removed).toBe(63_999);
   });
 });

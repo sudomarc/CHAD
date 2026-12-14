@@ -16,6 +16,8 @@ export interface DiffLine {
   readonly oldNumber?: number;
   /** Number of the line in the file after the change. */
   readonly newNumber?: number;
+  /** True when the line is not closed by a newline. */
+  readonly noNewline?: boolean;
 }
 
 export interface DiffHunk {
@@ -81,10 +83,15 @@ export function computeFileDiff(
   const context = options.context ?? DEFAULT_CONTEXT;
   const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
 
-  const oldLines = splitLines(before);
-  const newLines = splitLines(after);
+  const old = splitLines(before);
+  const updated = splitLines(after);
 
-  const script = diffLines(oldLines, newLines);
+  const script = diffLines(
+    comparedLines(old),
+    comparedLines(updated),
+    old.endsWithNewline,
+    updated.endsWithNewline
+  );
   const { added, removed } = countChanges(script);
 
   if (added === 0 && removed === 0) {
@@ -125,17 +132,72 @@ export function computeFileDiff(
   };
 }
 
+/**
+ * The lines of a content, and the state of its last line.
+ *
+ * The last line of a file is a line of its own only when the file ends with
+ * a newline: `'one\n'` holds one line, `'one'` holds one line too, but the
+ * second one is not closed. The difference is kept here: a change that only
+ * removes the last newline is a change.
+ */
+interface SplitContent {
+  readonly lines: readonly string[];
+  /** True when the content ends with a newline. */
+  readonly endsWithNewline: boolean;
+}
+
 /** Split a content into lines, without a trailing empty line. */
-function splitLines(content: string): string[] {
+function splitLines(content: string): SplitContent {
   if (content === '') {
-    return [];
+    return { lines: [], endsWithNewline: false };
   }
 
   const lines = content.split('\n');
   if (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return lines;
+
+  return { lines, endsWithNewline: content.endsWith('\n') };
+}
+
+/**
+ * A line of a file, with the key used to compare it with another line.
+ *
+ * The last line of a file that is not closed by a newline is not the same
+ * line as the last line of a file that is: the two are compared with
+ * different keys, so the change of the newline is shown like any other
+ * change.
+ */
+interface ComparedLine {
+  /** The text of the line, as it is shown. */
+  readonly text: string;
+  /** The key used to compare two lines. */
+  readonly key: string;
+}
+
+/**
+ * The prefix of the key of a line that is closed by a newline, and the
+ * prefix of the key of a line that is not.
+ *
+ * The state of the newline is a part of the key: two lines are the same
+ * only when their text and their state are the same. The prefix makes the
+ * key of a line different from the key of any other text, whatever the
+ * content of the file.
+ */
+const CLOSED_LINE_KEY = '1';
+const OPEN_LINE_KEY = '0';
+
+/** Build the lines of a content, with the keys of the comparison. */
+function comparedLines(content: SplitContent): ComparedLine[] {
+  const last = content.lines.length - 1;
+
+  return content.lines.map((text, index) => ({
+    text,
+    key:
+      index === last && !content.endsWithNewline
+        ? `${OPEN_LINE_KEY}${text}`
+        : `${CLOSED_LINE_KEY}${text}`,
+  }));
 }
 
 interface DiffStep {
@@ -143,12 +205,19 @@ interface DiffStep {
   readonly text: string;
   readonly oldNumber?: number;
   readonly newNumber?: number;
+  /** True when the line is not closed by a newline. */
+  readonly noNewline?: boolean;
 }
 
 /**
  * Build the list of the steps that turn the old lines into the new ones.
  */
-function diffLines(oldLines: readonly string[], newLines: readonly string[]): DiffStep[] {
+function diffLines(
+  oldLines: readonly ComparedLine[],
+  newLines: readonly ComparedLine[],
+  oldEndsWithNewline: boolean,
+  newEndsWithNewline: boolean
+): DiffStep[] {
   // The common beginning and the common end are found first: the table of
   // the longest common subsequence is then computed on the part that really
   // changed, which is usually small.
@@ -156,7 +225,7 @@ function diffLines(oldLines: readonly string[], newLines: readonly string[]): Di
   while (
     prefix < oldLines.length &&
     prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
+    oldLines[prefix]?.key === newLines[prefix]?.key
   ) {
     prefix += 1;
   }
@@ -165,7 +234,7 @@ function diffLines(oldLines: readonly string[], newLines: readonly string[]): Di
   while (
     suffix < oldLines.length - prefix &&
     suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    oldLines[oldLines.length - 1 - suffix]?.key === newLines[newLines.length - 1 - suffix]?.key
   ) {
     suffix += 1;
   }
@@ -175,26 +244,69 @@ function diffLines(oldLines: readonly string[], newLines: readonly string[]): Di
 
   const steps: DiffStep[] = [];
   for (let i = 0; i < prefix; i += 1) {
-    const text = oldLines[i] ?? '';
+    const text = oldLines[i]?.text ?? '';
     steps.push({ kind: 'context', text, oldNumber: i + 1, newNumber: i + 1 });
   }
 
-  steps.push(...diffMiddle(oldMiddle, newMiddle, prefix));
+  // The steps are appended one by one: a spread of a hundred thousand
+  // arguments exceeds the limit of the runtime.
+  for (const step of diffMiddle(oldMiddle, newMiddle, prefix)) {
+    steps.push(step);
+  }
 
   for (let i = 0; i < suffix; i += 1) {
     const oldIndex = oldLines.length - suffix + i;
     const newIndex = newLines.length - suffix + i;
-    const text = oldLines[oldIndex] ?? '';
+    const text = oldLines[oldIndex]?.text ?? '';
     steps.push({ kind: 'context', text, oldNumber: oldIndex + 1, newNumber: newIndex + 1 });
   }
 
-  return steps;
+  return markMissingNewline(steps, oldEndsWithNewline, newEndsWithNewline);
+}
+
+/**
+ * Mark the last line of the sides that are not closed by a newline.
+ *
+ * The unified format writes `\ No newline at end of file` under the last
+ * line of the side that misses the newline. The marker belongs to the line
+ * of that side, wherever the line is in the change: it can be a line that
+ * did not change.
+ */
+function markMissingNewline(
+  steps: readonly DiffStep[],
+  oldEndsWithNewline: boolean,
+  newEndsWithNewline: boolean
+): DiffStep[] {
+  if (oldEndsWithNewline && newEndsWithNewline) {
+    return [...steps];
+  }
+
+  let lastOld = -1;
+  let lastNew = -1;
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index];
+    if (!step) continue;
+    if (step.oldNumber !== undefined) lastOld = index;
+    if (step.newNumber !== undefined) lastNew = index;
+  }
+
+  const marked = [...steps];
+  if (!oldEndsWithNewline && lastOld >= 0) {
+    const step = marked[lastOld];
+    if (step) marked[lastOld] = { ...step, noNewline: true };
+  }
+  if (!newEndsWithNewline && lastNew >= 0) {
+    const step = marked[lastNew];
+    if (step) marked[lastNew] = { ...step, noNewline: true };
+  }
+
+  return marked;
 }
 
 /** Compare the parts of the files that differ. */
 function diffMiddle(
-  oldLines: readonly string[],
-  newLines: readonly string[],
+  oldLines: readonly ComparedLine[],
+  newLines: readonly ComparedLine[],
   offset: number
 ): DiffStep[] {
   if (oldLines.length === 0 && newLines.length === 0) {
@@ -203,11 +315,11 @@ function diffMiddle(
 
   if (oldLines.length === 0 || newLines.length === 0) {
     const steps: DiffStep[] = [];
-    oldLines.forEach((text, index) => {
-      steps.push({ kind: 'removed', text, oldNumber: offset + index + 1 });
+    oldLines.forEach((line, index) => {
+      steps.push({ kind: 'removed', text: line.text, oldNumber: offset + index + 1 });
     });
-    newLines.forEach((text, index) => {
-      steps.push({ kind: 'added', text, newNumber: offset + index + 1 });
+    newLines.forEach((line, index) => {
+      steps.push({ kind: 'added', text: line.text, newNumber: offset + index + 1 });
     });
     return steps;
   }
@@ -216,11 +328,11 @@ function diffMiddle(
     // The files are too different, or too large, for the exact comparison:
     // every old line is reported as removed and every new line as added.
     const steps: DiffStep[] = [];
-    oldLines.forEach((text, index) => {
-      steps.push({ kind: 'removed', text, oldNumber: offset + index + 1 });
+    oldLines.forEach((line, index) => {
+      steps.push({ kind: 'removed', text: line.text, oldNumber: offset + index + 1 });
     });
-    newLines.forEach((text, index) => {
-      steps.push({ kind: 'added', text, newNumber: offset + index + 1 });
+    newLines.forEach((line, index) => {
+      steps.push({ kind: 'added', text: line.text, newNumber: offset + index + 1 });
     });
     return steps;
   }
@@ -235,8 +347,8 @@ function diffMiddle(
  * prefixes. The walk backwards from the end gives the steps.
  */
 function longestCommonSubsequence(
-  oldLines: readonly string[],
-  newLines: readonly string[],
+  oldLines: readonly ComparedLine[],
+  newLines: readonly ComparedLine[],
   offset: number
 ): DiffStep[] {
   const rows = oldLines.length + 1;
@@ -246,7 +358,7 @@ function longestCommonSubsequence(
   for (let i = oldLines.length - 1; i >= 0; i -= 1) {
     for (let j = newLines.length - 1; j >= 0; j -= 1) {
       const index = i * columns + j;
-      if (oldLines[i] === newLines[j]) {
+      if (oldLines[i]?.key === newLines[j]?.key) {
         table[index] = (table[(i + 1) * columns + j + 1] ?? 0) + 1;
       } else {
         const down = table[(i + 1) * columns + j] ?? 0;
@@ -261,10 +373,10 @@ function longestCommonSubsequence(
   let j = 0;
 
   while (i < oldLines.length && j < newLines.length) {
-    if (oldLines[i] === newLines[j]) {
+    if (oldLines[i]?.key === newLines[j]?.key) {
       steps.push({
         kind: 'context',
-        text: oldLines[i] ?? '',
+        text: oldLines[i]?.text ?? '',
         oldNumber: offset + i + 1,
         newNumber: offset + j + 1,
       });
@@ -277,21 +389,37 @@ function longestCommonSubsequence(
     const right = table[i * columns + j + 1] ?? 0;
 
     if (down >= right) {
-      steps.push({ kind: 'removed', text: oldLines[i] ?? '', oldNumber: offset + i + 1 });
+      steps.push({
+        kind: 'removed',
+        text: oldLines[i]?.text ?? '',
+        oldNumber: offset + i + 1,
+      });
       i += 1;
     } else {
-      steps.push({ kind: 'added', text: newLines[j] ?? '', newNumber: offset + j + 1 });
+      steps.push({
+        kind: 'added',
+        text: newLines[j]?.text ?? '',
+        newNumber: offset + j + 1,
+      });
       j += 1;
     }
   }
 
   while (i < oldLines.length) {
-    steps.push({ kind: 'removed', text: oldLines[i] ?? '', oldNumber: offset + i + 1 });
+    steps.push({
+      kind: 'removed',
+      text: oldLines[i]?.text ?? '',
+      oldNumber: offset + i + 1,
+    });
     i += 1;
   }
 
   while (j < newLines.length) {
-    steps.push({ kind: 'added', text: newLines[j] ?? '', newNumber: offset + j + 1 });
+    steps.push({
+      kind: 'added',
+      text: newLines[j]?.text ?? '',
+      newNumber: offset + j + 1,
+    });
     j += 1;
   }
 
@@ -317,14 +445,30 @@ function countChanges(steps: readonly DiffStep[]): { added: number; removed: num
  * A hunk holds the changed lines and the context lines around them. The
  * changes that are far from each other are not merged: the file between them
  * is not shown.
+ *
+ * The position of a hunk is the position of its first line. When the hunk
+ * has no line on a side — a pure insertion or a pure deletion — its position
+ * is the line before the change, as the unified format requires (`-2,0` for
+ * an insertion after the second line).
  */
 function buildHunks(steps: readonly DiffStep[], context: number): DiffHunk[] {
   const hunks: DiffHunk[] = [];
   let index = 0;
 
+  // The number of lines that were read on each side before each step: the
+  // position of a hunk that has no line on a side is the number of the lines
+  // that were read before it.
+  const oldBefore = countLinesBefore(steps, 'oldNumber');
+  const newBefore = countLinesBefore(steps, 'newNumber');
+
   while (index < steps.length) {
     const step = steps[index];
-    if (!step || step.kind === 'context') {
+    if (!step) {
+      index += 1;
+      continue;
+    }
+
+    if (step.kind === 'context') {
       index += 1;
       continue;
     }
@@ -358,9 +502,9 @@ function buildHunks(steps: readonly DiffStep[], context: number): DiffHunk[] {
     const lines = steps.slice(start, stop);
 
     hunks.push({
-      oldStart: firstNumber(lines, 'oldNumber') ?? 1,
+      oldStart: firstNumber(lines, 'oldNumber') ?? oldBefore[start] ?? 0,
       oldCount: lines.filter((line) => line.oldNumber !== undefined).length,
-      newStart: firstNumber(lines, 'newNumber') ?? 1,
+      newStart: firstNumber(lines, 'newNumber') ?? newBefore[start] ?? 0,
       newCount: lines.filter((line) => line.newNumber !== undefined).length,
       lines,
     });
@@ -371,14 +515,25 @@ function buildHunks(steps: readonly DiffStep[], context: number): DiffHunk[] {
   return hunks;
 }
 
-/** Index of the last changed step of a range. */
-function lastChangedIndex(steps: readonly DiffStep[], from: number, to: number): number {
-  for (let index = to - 1; index >= from; index -= 1) {
-    if (steps[index]?.kind !== 'context') {
-      return index;
+/**
+ * The number of lines that were read on a side before each step.
+ *
+ * The value at the index of a step is the number of lines that the side
+ * holds before this step: it is the position of an insertion or of a
+ * deletion that has no line of its own.
+ */
+function countLinesBefore(steps: readonly DiffStep[], key: 'oldNumber' | 'newNumber'): number[] {
+  const counts: number[] = [];
+  let count = 0;
+
+  for (const step of steps) {
+    counts.push(count);
+    if (step[key] !== undefined) {
+      count += 1;
     }
   }
-  return from;
+
+  return counts;
 }
 
 /** First number of a kind of line in a hunk. */
@@ -393,4 +548,14 @@ function firstNumber(
     }
   }
   return undefined;
+}
+
+/** Index of the last changed step of a range. */
+function lastChangedIndex(steps: readonly DiffStep[], from: number, to: number): number {
+  for (let index = to - 1; index >= from; index -= 1) {
+    if (steps[index]?.kind !== 'context') {
+      return index;
+    }
+  }
+  return from;
 }

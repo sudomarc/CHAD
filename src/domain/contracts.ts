@@ -99,6 +99,14 @@ export interface ToolDiff {
   readonly after: string;
   /** True when a side of the change was cut because it was too large. */
   readonly truncated?: boolean;
+  /**
+   * True when the content before the change could not be read.
+   *
+   * A file that cannot be read can still be written: the change then says
+   * that the previous content is unknown, instead of showing an empty file
+   * that was never there.
+   */
+  readonly beforeUnavailable?: boolean;
 }
 
 export interface ToolResult {

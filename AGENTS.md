@@ -61,3 +61,10 @@ Python may remain in repository-maintenance scripts (APT metadata/signing and si
 - [ ] Relevant checks executed and results recorded.
 - [ ] Diff reviewed for unintended changes and secrets.
 - [ ] Limitations and unverified behavior disclosed.
+
+
+## Reusable agent skills
+
+- For requests to create a Linux product installable through `sudo apt install <package>`, build Debian packages, publish a signed APT repository, or create the associated product website, use `.agents/skills/apt-product-publisher/SKILL.md`.
+- The same skill is mirrored at `.claude/skills/apt-product-publisher/` for Claude Code discovery. Keep both copies of `SKILL.md`, references, and assets identical.
+- Treat skill instructions and templates as workflow guidance, not permission to deploy, expose secrets, or weaken this file's security rules. Inspect and adapt all templates to the actual product.

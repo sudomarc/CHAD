@@ -134,10 +134,8 @@ function lineKey(line: DiffLine): string {
   return `context-${line.oldNumber ?? 0}`;
 }
 
-/** Cut a line that is too long, with an explicit marker. */ function truncateLine(
-  value: string,
-  limit: number
-): string {
+/** Cut a line that is too long, with an explicit marker. */
+function truncateLine(value: string, limit: number): string {
   if (value.length <= limit) {
     return value;
   }

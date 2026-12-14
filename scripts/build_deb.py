@@ -51,7 +51,8 @@ def debian_version(version: str) -> str:
 
 
 def verify_elf(binary: Path, architecture: str) -> None:
-    header = binary.read_bytes()[:20]
+    with binary.open("rb") as stream:
+        header = stream.read(20)
     if len(header) < 20 or header[:4] != b"\x7fELF":
         raise RuntimeError(f"Compiled executable is not an ELF binary: {binary}")
     if header[4] != 2:

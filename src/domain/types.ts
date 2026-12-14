@@ -81,7 +81,7 @@ export async function retry<T>(
     readonly shouldRetry?: (error: Error) => boolean;
   }
 ): Promise<T> {
-  let lastError: Error;
+  let lastError: Error | undefined;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     try {
       return await fn();

@@ -131,6 +131,9 @@ Dans la TUI, utilise :
 - `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : sélectionne directement un fournisseur.
 - `/models` : parcourt le catalogue du fournisseur courant et affiche le nom de chaque modèle et sa catégorie de prix (`FREE`, `PAID`, `UNKNOWN`).
 - `/model <id>` : fixe le modèle manuellement.
+- `/session` : liste les sessions enregistrées, puis les tâches de la session choisie, et restaure une conversation. Les appels d'outils enregistrés ne sont jamais rejoués.
+- `/cd <chemin>` : change le répertoire de travail des outils. Le chemin est résolu puis canonisé : un lien symbolique est suivi.
+- `/config` : affiche la configuration effective (fournisseur, modèle, limites, espace de travail, chemin du fichier de configuration). Aucun secret n'est affiché.
 - `/status`, `/clear`, `/help`, `/exit` : état du runtime, effacement de la conversation, aide et quitter.
 
 Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un tarif de référence à zéro, pas une garantie d'accès illimité ou de disponibilité sur ton compte. Les modèles sans prix publié apparaissent comme « tarif inconnu ». L'accès gratuit NVIDIA reste un accès d'essai/prototypage avec limites et conditions de production.
@@ -157,6 +160,17 @@ La clé est écrite dans le fichier de configuration de l'utilisateur, **en deho
 Le fichier est créé avec le mode `0600` (son répertoire avec `0700`) : seul ton compte peut le lire. La variable d'environnement du fournisseur (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `NVIDIA_API_KEY`, `LAPISLLM_API_KEY`) garde la priorité sur la clé enregistrée, ce qui permet de la remplacer pour une seule exécution. La clé n'est jamais écrite dans `chad.toml`, ni dans l'historique d'une session, ni dans un journal.
 
 La clé enregistrée est utilisée par la TUI et par `chad run`.
+
+## Les sessions dans l'interface
+
+Chaque tour de la TUI est enregistré dans la base des sessions, comme les
+tours de `chad run` : la commande `chad session list` les retrouve.
+
+`/session` ouvre la liste des sessions, puis la liste des tâches de la session
+choisie. Une tâche restaurée replace sa conversation dans le transcript et
+devient l'historique du tour suivant. La tâche est marquée comme restaurée ;
+les appels d'outils qu'elle contient sont de l'histoire : ils ne sont jamais
+relancés.
 
 L'enregistrement est protégé par un fichier de verrou : deux instances qui
 enregistrent une clé en même temps conservent les deux clés. Si le fichier est

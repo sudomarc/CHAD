@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { render } from 'ink-testing-library';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeCredential } from '../src/config/credentials.js';
+import { Task } from '../src/domain/contracts.js';
 import type { Message } from '../src/domain/contracts.js';
 import type {
   ModelResponse,
@@ -16,12 +17,15 @@ import type {
   StreamChunk,
 } from '../src/gateway/contracts.js';
 import { FakeProvider } from '../src/gateway/registry.js';
+import { SessionStore } from '../src/runtime/sessions/store.js';
 import { TuiApp } from '../src/tui/app.js';
 
 /** Provider that asks for a shell tool call and then answers. */
 class ToolCallingProvider implements Provider {
   readonly name = 'tool-caller';
   private served = false;
+
+  constructor(private readonly command: string[] = ['echo', 'chad-output-marker']) {}
 
   capabilitiesFor() {
     return {
@@ -47,7 +51,7 @@ class ToolCallingProvider implements Provider {
             name: 'shell',
             // The command prints a marker that is absent from the arguments,
             // so the test can only pass if the tool *output* is rendered.
-            arguments: { command: ['echo', 'chad-output-marker'], timeoutSeconds: 5 },
+            arguments: { command: this.command, timeoutSeconds: 5 },
           },
         ],
         stopReason: 'tool_use',
@@ -80,6 +84,34 @@ class ToolCallingProvider implements Provider {
   }
 }
 
+/** Provider that never answers: the turn stays open until it is cancelled. */
+class StallingProvider implements Provider {
+  readonly name = 'stalling';
+
+  capabilitiesFor() {
+    return {
+      model: 'stalling-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: false,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    // The request never settles: only the cancellation ends the turn.
+    await new Promise(() => undefined);
+    throw new Error('unreachable');
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    await new Promise(() => undefined);
+  }
+}
+
 async function waitForFrame(
   lastFrame: () => string | undefined,
   predicate: (frame: string) => boolean,
@@ -101,6 +133,20 @@ async function waitForFrame(
 /** Ink attaches its stdin listener in an effect, so wait for the mount. */
 async function waitForMount(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+/** Wait for a condition that is checked outside of the rendered frame. */
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    if (condition()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  throw new Error('Timed out waiting for the condition.');
 }
 
 /**
@@ -274,6 +320,32 @@ describe('TuiApp', () => {
     expect(frame).toContain('Permission denied by user');
   });
 
+  it('cancels a running turn when the user presses escape', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={process.cwd()}
+        providerName="stalling"
+        model="stalling-model"
+        createProvider={() => new StallingProvider()}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('wait for me');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    // The turn owns the input while it runs.
+    await waitForFrame(lastFrame, (value) => value.includes('Working…'));
+
+    stdin.write('\u001b');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Task cancelled'));
+    expect(frame).toContain('Task cancelled');
+    // The input belongs to the user again.
+    expect(frame).not.toContain('Working…');
+  });
+
   it('reports a provider that cannot be initialised instead of using the fake model', async () => {
     const { stdin, lastFrame } = render(
       <TuiApp
@@ -297,6 +369,420 @@ describe('TuiApp', () => {
     expect(frame).toContain('ANTHROPIC_API_KEY');
     // The fake model must not answer on behalf of the failed provider.
     expect(frame).not.toContain('\n ok\n');
+  });
+});
+
+describe('TuiApp workspace, sessions and configuration', () => {
+  let workspace: string;
+  let other: string;
+  let store: SessionStore;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'chad-tui-workspace-'));
+    other = await mkdtemp(join(tmpdir(), 'chad-tui-other-'));
+    store = new SessionStore(join(workspace, 'sessions.db'));
+  });
+
+  afterEach(async () => {
+    store.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(other, { recursive: true, force: true });
+  });
+
+  /** Submit a slash command and wait for the frame that answers it. */
+  async function submit(
+    stdin: { write: (data: string) => void },
+    lastFrame: () => string | undefined,
+    command: string,
+    predicate: (frame: string) => boolean
+  ): Promise<string> {
+    stdin.write(command);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+    return await waitForFrame(lastFrame, predicate);
+  }
+
+  it('reports the effective configuration without exposing a secret', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        configPath={join(workspace, 'chad.toml')}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/config', (value) =>
+      value.includes('provider: fake')
+    );
+
+    expect(frame).toContain('workspace:');
+    expect(frame).toContain('config file:');
+    expect(frame).toContain('limits:');
+    expect(frame).toContain('credential:');
+    // The configuration never shows the value of a key.
+    expect(frame).not.toContain('api_key');
+    expect(frame).not.toContain('sk-');
+  });
+
+  it('changes the workspace of the tools', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, `/cd ${other}`, (value) =>
+      value.includes('Workspace set to')
+    );
+
+    expect(frame).toContain(other);
+  });
+
+  it('refuses a task submitted while the workspace is being changed', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The task is submitted before the change of the workspace is committed.
+    stdin.write(`/cd ${other}\r`);
+    stdin.write('a task\r');
+
+    const frame = await waitForFrame(lastFrame, (value) =>
+      value.includes('The workspace is being changed')
+    );
+    expect(frame).toContain('The workspace is being changed');
+  });
+
+  it('refuses a workspace that does not exist', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/cd /does-not-exist-at-all', (value) =>
+      value.includes('the directory does not exist')
+    );
+
+    expect(frame).toContain('does-not-exist-at-all');
+  });
+
+  it('runs the tools in the new workspace', async () => {
+    // The command prints the directory it runs in: the output shows the
+    // workspace that the tools really use.
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="tool-caller"
+        model="tool-caller-model"
+        createProvider={() => new ToolCallingProvider(['pwd'])}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    await submit(stdin, lastFrame, `/cd ${other}`, (value) => value.includes('Workspace set to'));
+
+    stdin.write('where am i');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Permission required · shell'));
+    stdin.write('y');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('ok · shell'));
+    expect(findOutputLine(frame, other)).toBeDefined();
+  });
+
+  it('lists the recorded sessions', async () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/session', (value) =>
+      value.includes('Select a session')
+    );
+
+    expect(frame).toContain(sessionId);
+    expect(frame).toContain('1 task(s)');
+  });
+
+  it('records its own turns so they can be resumed later', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('say hello');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('ok'));
+
+    const sessions = store.listSessions();
+    expect(sessions).toHaveLength(1);
+
+    const tasks = store.listTasks(sessions[0]?.id ?? ('' as never));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.description).toBe('say hello');
+  });
+
+  it('restores a recorded conversation without replaying its tool calls', async () => {
+    // A recorded turn that called a tool. The tool must not run again when
+    // the conversation is restored.
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    task.messages = [
+      { id: 'm1', role: 'system', content: 'You are CHAD.' },
+      { id: 'm2', role: 'user', content: 'read the file' },
+      {
+        id: 'm3',
+        role: 'assistant',
+        content: 'reading',
+        toolCalls: [{ id: 'call-1', name: 'read', arguments: { path: 'a.txt' } }],
+      },
+      { id: 'm4', role: 'tool', content: 'the recorded output', toolCallId: 'call-1' },
+    ];
+    task.results = [{ toolCallId: 'call-1', name: 'read', output: 'the recorded output' }];
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+    for (const result of task.results) {
+      store.saveToolResult(task.id, result);
+    }
+
+    let requests = 0;
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => {
+          requests += 1;
+          return new FakeProvider();
+        }}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The list of the sessions, then the list of its tasks.
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    // The list registers its keyboard handler after it is mounted.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Session restored'));
+    expect(frame).toContain('read the file');
+    expect(frame).toContain('the recorded output');
+    // The restored tool call is history: it is shown, not dispatched.
+    expect(requests).toBe(0);
+
+    // The task is marked as resumed.
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
+  });
+
+  it('sends the restored conversation with the next turn', async () => {
+    // The provider records the messages it receives: the restored ones must
+    // be part of the history of the next turn.
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    task.messages = [
+      { id: 'm1', role: 'system', content: 'You are CHAD.' },
+      { id: 'm2', role: 'user', content: 'read the file' },
+      { id: 'm3', role: 'assistant', content: 'reading' },
+    ];
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+
+    const received: Message[][] = [];
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => {
+          const provider = new FakeProvider();
+          const request = provider.request.bind(provider);
+          provider.request = async (model, messages, tools) => {
+            received.push([...messages]);
+            return request(model, messages, tools);
+          };
+          return provider;
+        }}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The list of the sessions, then the list of its tasks.
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Session restored'));
+
+    // The next turn carries the restored conversation.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('and now the next one');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('ok'));
+
+    const messages = received[0] ?? [];
+    const contents = messages.map((message) => message.content);
+    expect(contents).toContain('read the file');
+    expect(contents).toContain('and now the next one');
+    // The system prompt comes first, then the user turn.
+    expect(messages[0]?.role).toBe('system');
+  });
+
+  it('keeps the outcome of the tool calls of the earlier turns', async () => {
+    // The first turn calls a tool, the second one does not. The restored
+    // conversation is cumulative: the outcome of the tool call must still
+    // be there.
+    // The provider is shared by the two turns: the second one only answers.
+    const provider = new ToolCallingProvider();
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="tool-caller"
+        model="tool-caller-model"
+        createProvider={() => provider}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The first turn calls the tool.
+    stdin.write('run the command');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Permission required · shell'));
+    stdin.write('y');
+    await waitForFrame(lastFrame, (value) => value.includes('ok · shell'));
+    // The turn is over: the next one can start.
+    await waitForFrame(lastFrame, (value) => value.includes('completed'));
+
+    // The second turn only answers.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('another question');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+    await waitForFrame(lastFrame, (value) => value.includes('the command finished'));
+
+    // The second task holds the whole conversation. It is written when the
+    // turn is over: the answer arrives before the task is recorded.
+    const sessions = store.listSessions();
+    const sessionId = sessions[0]?.id ?? ('' as never);
+    await waitFor(() => store.listTasks(sessionId).length === 2);
+    expect(store.listTasks(sessionId)).toHaveLength(2);
+
+    // The list of the sessions, then the list of its tasks: the second task
+    // is restored.
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\u001b[B');
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Session restored'));
+    // The output of the tool of the first turn is still shown.
+    expect(frame).toContain('chad-output-marker');
+  });
+
+  it('reports a failure of the restore and leaves the conversation alone', async () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+
+    const broken = store as unknown as {
+      markTaskResumed: (taskId: string) => void;
+    };
+    broken.markTaskResumed = () => {
+      throw new Error('the database is locked');
+    };
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) =>
+      value.includes('The session cannot be restored')
+    );
+    expect(frame).toContain('the database is locked');
+    // The conversation was not changed: the restore is not announced.
+    expect(frame).not.toContain('Session restored');
   });
 });
 

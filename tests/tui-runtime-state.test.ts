@@ -33,6 +33,69 @@ describe('RuntimeStateStore', () => {
     expect(store.snapshot.entries[0]).toMatchObject({ kind: 'user', content: 'do it' });
   });
 
+  it('shows a restored conversation without the system prompt', () => {
+    const store = new RuntimeStateStore();
+
+    store.restoreConversation(
+      [
+        { id: 'm1', role: 'system', content: 'You are CHAD.' },
+        { id: 'm2', role: 'user', content: 'read the file' },
+        { id: 'm3', role: 'assistant', content: 'reading' },
+      ],
+      []
+    );
+
+    const entries = store.snapshot.entries;
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ kind: 'user', content: 'read the file' });
+    expect(entries[1]).toMatchObject({ kind: 'assistant', content: 'reading' });
+  });
+
+  it('shows the recorded tool calls of a restored conversation', () => {
+    const store = new RuntimeStateStore();
+
+    store.restoreConversation(
+      [
+        {
+          id: 'm2',
+          role: 'assistant',
+          content: 'reading',
+          toolCalls: [{ id: 'call-1', name: 'read', arguments: { path: 'a.txt' } }],
+        },
+        { id: 'm3', role: 'tool', content: 'file contents', toolCallId: 'call-1' },
+      ],
+      [{ toolCallId: 'call-1', name: 'read', output: 'file contents' }]
+    );
+
+    const toolEntry = store.snapshot.entries.find((entry) => entry.kind === 'tool');
+    expect(toolEntry).toMatchObject({
+      tool: 'read',
+      args: { path: 'a.txt' },
+      status: 'ok',
+      output: 'file contents',
+    });
+  });
+
+  it('shows a failed tool call of a restored conversation as an error', () => {
+    const store = new RuntimeStateStore();
+
+    store.restoreConversation(
+      [
+        {
+          id: 'm2',
+          role: 'assistant',
+          content: 'reading',
+          toolCalls: [{ id: 'call-1', name: 'read', arguments: { path: 'a.txt' } }],
+        },
+        { id: 'm3', role: 'tool', content: 'not found', toolCallId: 'call-1' },
+      ],
+      [{ toolCallId: 'call-1', name: 'read', error: 'not found' }]
+    );
+
+    const toolEntry = store.snapshot.entries.find((entry) => entry.kind === 'tool');
+    expect(toolEntry).toMatchObject({ status: 'error', error: 'not found' });
+  });
+
   it('accumulates streamed assistant text into a single entry', () => {
     const store = new RuntimeStateStore();
 

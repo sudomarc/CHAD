@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Task } from '../src/domain/contracts.js';
 import type { SessionId } from '../src/domain/contracts.js';
+import { openSqliteDatabase } from '../src/runtime/sessions/sqlite.js';
 import { SessionStore } from '../src/runtime/sessions/store.js';
 
 let workspace: string;
@@ -126,5 +127,116 @@ describe('SessionStore tasks', () => {
 
     const restored = store.getTask(task.id);
     expect(restored?.messages[0]?.toolCalls).toEqual([]);
+  });
+
+  it('marks a task as resumed', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-4', 'resume me');
+    store.saveTask(task, sessionId);
+
+    // A task that was never restored is not marked.
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeUndefined();
+
+    store.markTaskResumed(task.id);
+
+    const marked = store.listTasks(sessionId)[0]?.resumedAt;
+    expect(marked).toBeInstanceOf(Date);
+  });
+
+  it('keeps the resumed marker when the task is saved again', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-5', 'resume then save');
+    store.saveTask(task, sessionId);
+    store.markTaskResumed(task.id);
+
+    // The marker says that the conversation was restored: saving the task
+    // again must not erase it.
+    store.saveTask(task, sessionId);
+
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('SessionStore migration', () => {
+  it('adds the resumed column to a database of an earlier version', async () => {
+    const path = join(workspace, 'old.db');
+
+    // A database of an earlier version: the tasks table has no resumed
+    // column.
+    const old = openSqliteDatabase(path);
+    old.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        description TEXT NOT NULL,
+        status TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tool_call_id TEXT,
+        tool_calls TEXT,
+        message_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE tool_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        tool_call_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        output TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+    `);
+    old.close();
+
+    const migrated = new SessionStore(path);
+    try {
+      const sessionId = migrated.createSession();
+      const task = new Task('task-old', 'an old task');
+      migrated.saveTask(task, sessionId);
+
+      migrated.markTaskResumed(task.id);
+      expect(migrated.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
+    } finally {
+      migrated.close();
+    }
+  });
+
+  it('opens a database that another process already migrated', async () => {
+    const path = join(workspace, 'shared.db');
+
+    const first = new SessionStore(path);
+    first.close();
+
+    // The second opening finds the column in place: the migration does not
+    // try to add it again.
+    const second = new SessionStore(path);
+    try {
+      const sessionId = second.createSession();
+      expect(second.listTasks(sessionId)).toEqual([]);
+    } finally {
+      second.close();
+    }
   });
 });

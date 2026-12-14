@@ -3,25 +3,19 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "chad"
-version = "0.1.3"
-description = "Local-first general-purpose coding agent: Python-first runtime, terminal UI, provider-neutral model gateway."
+name = "chad-legacy-compat"
+version = "0.2.0.dev0"
+description = "Temporary legacy Python compatibility tests for the TypeScript CHAD application (ADR-0004)."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{name = "CHAD maintainers"}]
 license = {text = "MIT"}
 dependencies = []
 
-[project.scripts]
-chad = "chad.cli:main"
-
 [project.optional-dependencies]
 dev = [
     "ruff>=0.9",
     "mypy>=1.11",
-    "textual>=8.0",
-]
-tui = [
     "textual>=8.0",
 ]
 

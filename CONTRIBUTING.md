@@ -1,6 +1,6 @@
 # Contributing to CHAD
 
-Thank you for contributing. CHAD is being developed as a secure, local-first coding agent. Contributions should preserve clear subsystem boundaries and verifiable behavior.
+Thank you for contributing. CHAD is being developed as a secure, local-first coding agent. Contributions should follow accepted ADRs, including ADR-0004, and preserve clear subsystem boundaries and verifiable behavior.
 
 ## First steps
 1. Read `AGENTS.md` and the relevant specifications in `docs/`.

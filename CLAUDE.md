@@ -42,3 +42,9 @@ This file provides workflow guidance for Claude Code and compatible coding agent
 - Inspect the diff and repository status.
 - In the final report, distinguish implemented, tested, untested, and deferred work.
 - Never claim a command was executed or a behavior verified without evidence.
+
+
+## Repository skills
+
+- Use `.claude/skills/apt-product-publisher/SKILL.md` for Debian packaging, signed APT repository publication, and product installation website work.
+- The canonical portable copy is in `.agents/skills/apt-product-publisher/`. Keep both copies synchronised and inspect the relevant references/assets before using them.

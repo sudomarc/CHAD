@@ -82,11 +82,40 @@ export interface ToolCall {
   readonly error?: string;
 }
 
+/**
+ * The change a tool made to a file.
+ *
+ * The content before and after the change is carried by the result of the
+ * tool, not by the text of the result: the conversation that is sent to the
+ * model keeps the summary of the tool, and the interface can show the
+ * changed lines without sending them twice.
+ */
+export interface ToolDiff {
+  /** Path of the file, as the tool received it. */
+  readonly path: string;
+  /** Content of the file before the change; empty when the file was created. */
+  readonly before: string;
+  /** Content of the file after the change. */
+  readonly after: string;
+  /** True when a side of the change was cut because it was too large. */
+  readonly truncated?: boolean;
+  /**
+   * True when the content before the change could not be read.
+   *
+   * A file that cannot be read can still be written: the change then says
+   * that the previous content is unknown, instead of showing an empty file
+   * that was never there.
+   */
+  readonly beforeUnavailable?: boolean;
+}
+
 export interface ToolResult {
   readonly toolCallId: ToolCallId;
   readonly name: string;
   readonly output?: string;
   readonly error?: string;
+  /** The change the tool made to a file, when it made one. */
+  readonly diff?: ToolDiff;
 }
 
 // ============================================================================

@@ -496,6 +496,10 @@ export class AgentLoop implements EventEmitter {
               ? output.slice(0, MAX_EVENT_OUTPUT_CHARS)
               : output,
           outputLength: output.length,
+          // The change is carried by the event so the interface can show
+          // the changed lines. It never reaches the conversation: only the
+          // output of the tool is sent to the model.
+          diff: result.diff,
           durationMs,
         });
 

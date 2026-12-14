@@ -6,6 +6,7 @@
  * behaviour can be unit tested without a terminal.
  */
 
+import type { ToolDiff } from '../domain/contracts.js';
 import type { PermissionRequest } from '../runtime/loop.js';
 
 // ============================================================================
@@ -32,6 +33,8 @@ export type TranscriptEntry =
       readonly output?: string;
       readonly error?: string;
       readonly durationMs?: number;
+      /** The change the tool made to a file, when it made one. */
+      readonly diff?: ToolDiff;
     };
 
 // ============================================================================

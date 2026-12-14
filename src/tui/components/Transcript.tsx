@@ -4,10 +4,13 @@
 
 import { Box, Text } from 'ink';
 import type { TranscriptEntry } from '../types.js';
+import { DiffView } from './DiffView.js';
 
 interface TranscriptProps {
   readonly entries: readonly TranscriptEntry[];
   readonly maxOutputPreview?: number;
+  /** Whether the changes of the file tools are shown. */
+  readonly showDiffs?: boolean;
 }
 
 const TOOL_STATUS_LABEL: Record<'pending' | 'ok' | 'error' | 'denied', string> = {
@@ -17,7 +20,11 @@ const TOOL_STATUS_LABEL: Record<'pending' | 'ok' | 'error' | 'denied', string> =
   denied: 'denied',
 };
 
-export function Transcript({ entries, maxOutputPreview = 600 }: TranscriptProps) {
+export function Transcript({
+  entries,
+  maxOutputPreview = 600,
+  showDiffs = false,
+}: TranscriptProps) {
   if (entries.length === 0) {
     return (
       <Box paddingX={1} paddingY={1}>
@@ -29,7 +36,12 @@ export function Transcript({ entries, maxOutputPreview = 600 }: TranscriptProps)
   return (
     <Box flexDirection="column" paddingX={1}>
       {entries.map((entry) => (
-        <TranscriptEntryView key={entry.id} entry={entry} maxOutputPreview={maxOutputPreview} />
+        <TranscriptEntryView
+          key={entry.id}
+          entry={entry}
+          maxOutputPreview={maxOutputPreview}
+          showDiffs={showDiffs}
+        />
       ))}
     </Box>
   );
@@ -38,9 +50,11 @@ export function Transcript({ entries, maxOutputPreview = 600 }: TranscriptProps)
 function TranscriptEntryView({
   entry,
   maxOutputPreview,
+  showDiffs,
 }: {
   entry: TranscriptEntry;
   maxOutputPreview: number;
+  showDiffs: boolean;
 }) {
   switch (entry.kind) {
     case 'user':
@@ -101,6 +115,7 @@ function TranscriptEntryView({
           ) : null}
           {output ? <Text>{output}</Text> : null}
           {entry.error ? <Text color="red">{entry.error}</Text> : null}
+          {entry.diff ? <DiffView diff={entry.diff} expanded={showDiffs} /> : null}
         </Box>
       );
     }

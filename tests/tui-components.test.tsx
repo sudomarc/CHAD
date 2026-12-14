@@ -4,6 +4,7 @@
 
 import { render } from 'ink-testing-library';
 import { describe, expect, it } from 'vitest';
+import { DiffView } from '../src/tui/components/DiffView.js';
 import { ModelSelector } from '../src/tui/components/ModelSelector.js';
 import { PermissionPrompt } from '../src/tui/components/PermissionPrompt.js';
 import { StatusBar } from '../src/tui/components/StatusBar.js';
@@ -53,6 +54,124 @@ describe('Transcript', () => {
     expect(frame).toContain('read');
     expect(frame).toContain('README.md');
     expect(frame).toContain('file contents');
+  });
+
+  it('shows the change of a file tool when the diffs are open', () => {
+    const entries: TranscriptEntry[] = [
+      {
+        kind: 'tool',
+        id: '1',
+        toolCallId: 'call-1',
+        tool: 'edit',
+        args: { path: 'a.txt' },
+        status: 'ok',
+        output: 'Edited a.txt',
+        diff: { path: 'a.txt', before: 'one\ntwo\n', after: 'one\nTWO\n' },
+      },
+    ];
+
+    const { lastFrame } = render(<Transcript entries={entries} showDiffs />);
+    const frame = lastFrame();
+
+    expect(frame).toContain('+1');
+    expect(frame).toContain('-1');
+    expect(frame).toContain('-two');
+    expect(frame).toContain('+TWO');
+  });
+});
+
+describe('DiffView', () => {
+  it('is collapsed by default and shows the size of the change', () => {
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\ntwo\n', after: 'one\nTWO\n' }} />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('diff: a.txt');
+    expect(frame).toContain('+1');
+    expect(frame).toContain('-1');
+    // The changed lines are not shown yet.
+    expect(frame).not.toContain('+TWO');
+  });
+
+  it('shows the changed lines when it is open', () => {
+    const { lastFrame } = render(
+      <DiffView
+        diff={{ path: 'a.txt', before: 'one\ntwo\nthree\n', after: 'one\nTWO\nthree\n' }}
+        expanded
+      />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('@@');
+    expect(frame).toContain('-two');
+    expect(frame).toContain('+TWO');
+    expect(frame).toContain(' one');
+  });
+
+  it('shows nothing when the content did not change', () => {
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\n', after: 'one\n' }} expanded />
+    );
+
+    expect(lastFrame()).toBe('');
+  });
+
+  it('cuts a diff that is too large and says so', () => {
+    const before = Array.from({ length: 100 }, (_, index) => `old ${index}`).join('\n');
+    const after = Array.from({ length: 100 }, (_, index) => `new ${index}`).join('\n');
+
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before, after }} expanded maxLines={10} />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('diff truncated');
+    expect(frame).toContain('more line(s)');
+  });
+
+  it('says when the content of the file was cut', () => {
+    const { lastFrame } = render(
+      <DiffView
+        diff={{ path: 'a.txt', before: 'one\n', after: 'two\n', truncated: true }}
+        expanded
+      />
+    );
+
+    expect(lastFrame()).toContain('the content of the file was truncated');
+  });
+
+  it('keeps the warning when the visible part did not change', () => {
+    // The change is beyond the part of the file that was captured: the view
+    // must say so instead of hiding everything.
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\n', after: 'one\n', truncated: true }} />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('diff: a.txt');
+    expect(frame).toContain('the content of the file was truncated');
+  });
+
+  it('says when the content before the change could not be read', () => {
+    const { lastFrame } = render(
+      <DiffView
+        diff={{ path: 'a.txt', before: '', after: 'one\n', beforeUnavailable: true }}
+        expanded
+      />
+    );
+    const frame = lastFrame();
+
+    expect(frame).toContain('could not be read');
+    expect(frame).not.toContain('+one');
+  });
+
+  it('shows the marker of a file that is not closed by a newline', () => {
+    const { lastFrame } = render(
+      <DiffView diff={{ path: 'a.txt', before: 'one\ntwo', after: 'one\nTWO' }} expanded />
+    );
+
+    expect(lastFrame()).toContain('No newline at end of file');
   });
 });
 

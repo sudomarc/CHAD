@@ -2,12 +2,157 @@
  * Filesystem tools: Read, Write, Edit, MultiEdit, List, Glob, Grep.
  */
 
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { glob } from 'glob';
 import { z } from 'zod';
-import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
-import { BaseTool, isSecretPath, resolveCanonicalWithin } from './base.js';
+import type { ToolCallId, ToolDiff, ToolResult } from '../../domain/contracts.js';
+import { BaseTool, isMissingFileError, isSecretPath, resolveCanonicalWithin } from './base.js';
+
+/**
+ * Maximum number of characters of a file content carried by a diff.
+ *
+ * The diff shows the content before and after the change: a file of several
+ * megabytes would fill the screen and the memory of the interface. The
+ * content is cut at this limit, on both sides of the change, so the two
+ * sides always hold the same part of the file.
+ */
+const MAX_DIFF_CONTENT_CHARS = 64_000;
+
+/**
+ * The content of a file, with the part that was left out marked.
+ */
+interface FileContent {
+  readonly content: string;
+  /** True when a part of the file is missing. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Build the change carried by the result of a file tool.
+ *
+ * The content is bounded here, at the place where it is captured: the
+ * interface receives a change it can show without reading the file again.
+ *
+ * The content before the change can be missing: a file that cannot be read
+ * can still be written. The change then says that the previous content is
+ * unknown, instead of showing an empty file that was never there.
+ */
+function buildDiff(path: string, before: FileContent | null, after: FileContent): ToolDiff {
+  if (!before) {
+    return {
+      path,
+      before: '',
+      after: after.content,
+      truncated: after.truncated,
+      beforeUnavailable: true,
+    };
+  }
+
+  return {
+    path,
+    before: before.content,
+    after: after.content,
+    truncated: before.truncated || after.truncated,
+  };
+}
+
+/**
+ * Cut a content that is too large.
+ *
+ * The marker of the cut is not part of the content: it would be compared
+ * with the other side of the change, and the cut would look like a change
+ * of the file. The fact that the content is cut is carried beside it.
+ */
+function boundContent(content: string): FileContent {
+  if (content.length <= MAX_DIFF_CONTENT_CHARS) {
+    return { content, truncated: false };
+  }
+
+  return { content: cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS), truncated: true };
+}
+
+/**
+ * Cut a text at a limit, without splitting a character.
+ *
+ * A character that needs two units is kept whole: a cut in the middle of it
+ * would leave a piece of a character in the content.
+ */
+function cutAtCharacter(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+
+  const code = text.charCodeAt(limit - 1);
+  const isHighSurrogate = code >= 0xd800 && code <= 0xdbff;
+  return text.slice(0, isHighSurrogate ? limit - 1 : limit);
+}
+
+/**
+ * Read the content of a file before a change.
+ *
+ * A file that does not exist yet has no content: the change then shows every
+ * line as added.
+ *
+ * Only the beginning of a large file is read: the change is cut anyway, and
+ * a file of several megabytes must not fill the memory of the process. The
+ * cut is at the same place as the one of the new content, so the two sides
+ * of the change hold the same part of the file.
+ *
+ * A file that cannot be read gives `null`: the write must not fail because
+ * the diff cannot be computed.
+ */
+async function readExistingContent(filePath: string): Promise<FileContent | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(filePath, 'r');
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return { content: '', truncated: false };
+    }
+    // The file exists but cannot be read: the change is still written.
+    return null;
+  }
+
+  try {
+    const decoder = new StringDecoder('utf-8');
+    const buffer = Buffer.alloc(16 * 1024);
+    let content = '';
+    let truncated = false;
+
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+
+      // The decoder keeps a character that is cut by a chunk of the read
+      // instead of replacing it: the end of the content is a character, not
+      // a piece of one.
+      content += decoder.write(buffer.subarray(0, bytesRead));
+
+      if (content.length > MAX_DIFF_CONTENT_CHARS) {
+        content = cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS);
+        truncated = true;
+        break;
+      }
+    }
+
+    if (!truncated) {
+      content += decoder.end();
+      if (content.length > MAX_DIFF_CONTENT_CHARS) {
+        content = cutAtCharacter(content, MAX_DIFF_CONTENT_CHARS);
+        truncated = true;
+      }
+    }
+
+    return { content, truncated };
+  } finally {
+    await handle.close();
+  }
+}
 
 // ============================================================================
 // Read Tool
@@ -100,8 +245,18 @@ export class WriteTool extends BaseTool {
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
     const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
+    // The content before the change is captured first: it is what the
+    // interface shows to the user.
+    const before = await readExistingContent(filePath);
+
     await writeFile(filePath, args.content, { mode: args.mode ?? 0o644 });
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Written ${args.path}` };
+
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: `Written ${args.path}`,
+      diff: buildDiff(args.path, before, boundContent(args.content)),
+    };
   }
 }
 
@@ -157,7 +312,12 @@ export class EditTool extends BaseTool {
       : content.replace(args.oldString, args.newString);
 
     await writeFile(filePath, newContent, 'utf-8');
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `Edited ${args.path}` };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: `Edited ${args.path}`,
+      diff: buildDiff(args.path, boundContent(content), boundContent(newContent)),
+    };
   }
 }
 
@@ -193,7 +353,8 @@ export class MultiEditTool extends BaseTool {
     context: { workspaceRoot: string }
   ): Promise<ToolResult> {
     const filePath = await resolveCanonicalWithin(context.workspaceRoot, args.path);
-    let content = await readFile(filePath, 'utf-8');
+    const before = await readFile(filePath, 'utf-8');
+    let content = before;
 
     for (const [i, edit] of args.edits.entries()) {
       if (!content.includes(edit.oldString)) {
@@ -215,6 +376,7 @@ export class MultiEditTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Applied ${args.edits.length} edits to ${args.path}`,
+      diff: buildDiff(args.path, boundContent(before), boundContent(content)),
     };
   }
 }

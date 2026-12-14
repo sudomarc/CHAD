@@ -14,8 +14,8 @@ import tempfile
 from pathlib import Path
 
 SEMVER_RE = re.compile(
-    r"^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)"
-    r"(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?$"
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
 )
 ELF_MACHINES = {"amd64": 62, "arm64": 183}
 
@@ -29,7 +29,7 @@ def project_version(root: Path) -> str:
 
     source = (root / "src" / "cli" / "version.ts").read_text(encoding="utf-8")
     source_match = re.search(
-        r"""export\\s+const\\s+__version__\\s*=\\s*['"]([^'"]+)['"]""",
+        r"""export\s+const\s+__version__\s*=\s*['"]([^'"]+)['"]""",
         source,
     )
     if not source_match or source_match.group(1) != version:
@@ -52,7 +52,7 @@ def debian_version(version: str) -> str:
 
 def verify_elf(binary: Path, architecture: str) -> None:
     header = binary.read_bytes()[:20]
-    if len(header) < 20 or header[:4] != b"\\x7fELF":
+    if len(header) < 20 or header[:4] != b"\x7fELF":
         raise RuntimeError(f"Compiled executable is not an ELF binary: {binary}")
     if header[4] != 2:
         raise RuntimeError("CHAD Debian packages require a 64-bit ELF executable.")

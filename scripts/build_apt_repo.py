@@ -102,18 +102,18 @@ def build_repository(packages: list[Path], output: Path, version: str) -> None:
         hashes.append(f" {digest} {path.stat().st_size} {relative}")
 
     release = (
-        "Origin: CHAD\\n"
-        "Label: CHAD\\n"
-        "Suite: stable\\n"
-        "Codename: stable\\n"
-        f"Architectures: {' '.join(SUPPORTED_ARCHITECTURES)}\\n"
-        "Components: main\\n"
-        "Description: CHAD signed APT repository\\n"
-        f"Date: {datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')}\\n"
-        "Acquire-By-Hash: no\\n"
-        "SHA256:\\n"
-        + "\\n".join(hashes)
-        + "\\n"
+        "Origin: CHAD\n"
+        "Label: CHAD\n"
+        "Suite: stable\n"
+        "Codename: stable\n"
+        f"Architectures: {' '.join(SUPPORTED_ARCHITECTURES)}\n"
+        "Components: main\n"
+        "Description: CHAD signed APT repository\n"
+        f"Date: {datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S UTC')}\n"
+        "Acquire-By-Hash: no\n"
+        "SHA256:\n"
+        + "\n".join(hashes)
+        + "\n"
     )
     release_path = distribution / "Release"
     release_path.write_text(release, encoding="utf-8")

@@ -107,11 +107,11 @@
         </div>
         <aside class="version-card">
           <div class="version-label">Version publiée</div>
-          <div class="version">v0.1.0</div>
-          <div class="version-note">Paquet Debian architecture indépendante</div>
+          <div class="version">v__CHAD_VERSION__</div>
+          <div class="version-note">Exécutable TypeScript autonome · amd64 / arm64</div>
           <div class="terminal">
             <div><span>$</span> chad --version</div>
-            <div>chad 0.1.0</div>
+            <div>chad __CHAD_VERSION__</div>
             <div><span>$</span> chad --help</div>
             <div>Usage: chad [options] {run,tui}</div>
           </div>
@@ -121,7 +121,7 @@
       <section id="installation">
         <div class="section-head">
           <h2>Installer CHAD</h2>
-          <p class="section-copy">Sur amd64 et i386, utilise le dépôt APT signé pour installer CHAD et recevoir ses mises à jour. Le paquet Debian direct sert de solution de secours ou d'alternative pour les autres architectures compatibles.</p>
+          <p class="section-copy">Les paquets natifs CHAD sont disponibles pour Linux amd64 et arm64. Le dépôt APT signé est la méthode recommandée ; les paquets Debian directs sont proposés comme solution de secours.</p>
         </div>
 
         <div class="install-grid">
@@ -129,9 +129,9 @@
             <div id="apt-active" class="hidden">
               <span class="status">Dépôt signé disponible</span>
               <h3>Debian / Ubuntu — APT</h3>
-              <p>Dépôt signé recommandé sur les systèmes <code>amd64</code> et <code>i386</code>. Les deux index de paquets sont générés et publiés avec la signature CHAD.</p>
+              <p>Dépôt signé recommandé sur les systèmes <code>amd64</code> et <code>arm64</code>. Chaque architecture reçoit son propre paquet natif compilé et vérifié.</p>
               <div class="step">
-                <span class="step-label">1. Vérifier l'architecture (doit afficher amd64 ou i386)</span>
+                <span class="step-label">1. Vérifier l'architecture (doit afficher amd64 ou arm64)</span>
                 <div class="command">dpkg --print-architecture<button class="copy" data-copy="dpkg --print-architecture">Copier</button></div>
               </div>
               <div class="step">
@@ -140,7 +140,7 @@
               </div>
               <div class="step">
                 <span class="step-label">3. Ajouter la source APT</span>
-                <div class="command">echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list<button class="copy" data-copy='echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list'>Copier</button></div>
+                <div class="command">echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list<button class="copy" data-copy='echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" | sudo tee /etc/apt/sources.list.d/chad.list'>Copier</button></div>
               </div>
               <div class="step">
                 <span class="step-label">4. Actualiser et vérifier la présence du paquet</span>
@@ -159,46 +159,36 @@
             <div id="apt-pending">
               <span class="status pending">Configuration du dépôt en attente</span>
               <h3>Dépôt APT signé</h3>
-              <p>Le dépôt APT signé n'est pas activé pour cette publication. Utilise le paquet Debian direct lorsqu'il est affiché, ou pipx depuis Git.</p>
+              <p>Le dépôt APT signé n'est pas activé pour cette publication. Utilise le paquet Debian direct lorsqu'il est affiché.</p>
               <div class="notice">La vérification cryptographique APT n'est jamais désactivée. N'ajoute pas de source non signée ou marquée <code>trusted=yes</code>.</div>
             </div>
           </article>
 
           <article class="card hidden" id="deb-card">
             <span class="status pending">Solution de secours</span>
-            <h3>Paquet Debian direct</h3>
-            <p>Installe directement le paquet de cette version. Cette méthode évite les problèmes de synchronisation de l'index APT CHAD et fonctionne sur les architectures compatibles avec Python 3.11+.</p>
+            <h3>Paquets Debian natifs</h3>
+            <p>Choisis le fichier qui correspond à l'architecture de ta machine. Chaque paquet contient l'exécutable CHAD compilé et ne nécessite ni Python ni Bun.</p>
             <div class="step">
-              <span class="step-label">1. Télécharger le paquet</span>
-              <div class="command">curl -fLO https://sudomarc.github.io/CHAD/downloads/chad_0.1.0_all.deb<button class="copy" data-copy="curl -fLO https://sudomarc.github.io/CHAD/downloads/chad_0.1.0_all.deb">Copier</button></div>
+              <span class="step-label">Linux x86-64 (amd64)</span>
+              <div class="command">curl -fLO https://sudomarc.github.io/CHAD/downloads/__CHAD_AMD64_PACKAGE__<button class="copy" data-copy="curl -fLO https://sudomarc.github.io/CHAD/downloads/__CHAD_AMD64_PACKAGE__">Copier</button></div>
             </div>
             <div class="step">
-              <span class="step-label">2. Installer le paquet local</span>
-              <div class="command">sudo apt install ./chad_0.1.0_all.deb<button class="copy" data-copy="sudo apt install ./chad_0.1.0_all.deb">Copier</button></div>
+              <span class="step-label">Installer le paquet amd64</span>
+              <div class="command">sudo apt install ./__CHAD_AMD64_PACKAGE__<button class="copy" data-copy="sudo apt install ./__CHAD_AMD64_PACKAGE__">Copier</button></div>
             </div>
             <div class="step">
-              <span class="step-label">3. Vérifier</span>
+              <span class="step-label">Linux ARM 64 bits (arm64)</span>
+              <div class="command">curl -fLO https://sudomarc.github.io/CHAD/downloads/__CHAD_ARM64_PACKAGE__<button class="copy" data-copy="curl -fLO https://sudomarc.github.io/CHAD/downloads/__CHAD_ARM64_PACKAGE__">Copier</button></div>
+            </div>
+            <div class="step">
+              <span class="step-label">Installer le paquet arm64</span>
+              <div class="command">sudo apt install ./__CHAD_ARM64_PACKAGE__<button class="copy" data-copy="sudo apt install ./__CHAD_ARM64_PACKAGE__">Copier</button></div>
+            </div>
+            <div class="step">
+              <span class="step-label">Vérifier</span>
               <div class="command">chad --version<button class="copy" data-copy="chad --version">Copier</button></div>
             </div>
-            <div class="notice">Cette installation ne configure pas le dépôt APT CHAD. Pour mettre à jour, télécharge et installe le nouveau fichier <code>.deb</code> depuis ce site.</div>
-          </article>
-
-          <article class="card">
-            <span class="status">Depuis Git</span>
-            <h3>Installation Python avec pipx</h3>
-            <p>Installe la version source dans un environnement Python isolé. Pour installer CHAD depuis Git et ajouter la dépendance de son interface TUI.</p>
-            <div class="step">
-              <span class="step-label">1. Installer pipx</span>
-              <div class="command">sudo apt update && sudo apt install pipx python3-venv git<button class="copy" data-copy="sudo apt update && sudo apt install pipx python3-venv git">Copier</button></div>
-            </div>
-            <div class="step">
-              <span class="step-label">2. Installer CHAD</span>
-              <div class="command">pipx install git+https://github.com/sudomarc/CHAD.git<button class="copy" data-copy="pipx install git+https://github.com/sudomarc/CHAD.git">Copier</button></div>
-            </div>
-            <div class="step">
-              <span class="step-label">3. Installer la dépendance de l'interface TUI</span>
-              <div class="command">pipx inject chad "textual>=8.0"<button class="copy" data-copy='pipx inject chad "textual>=8.0"'>Copier</button></div>
-            </div>
+            <div class="notice">Ne télécharge pas le paquet d'une autre architecture. Cette installation ne configure pas le dépôt APT CHAD.</div>
           </article>
 
           <article class="card">
@@ -229,18 +219,18 @@
           <h3>Erreur « Unable to locate package chad »</h3>
           <p>Vérifie l'architecture et la version candidate avant de relancer l'installation.</p>
           <div class="step">
-            <span class="step-label">1. Architecture native (le dépôt APT CHAD prend en charge amd64 et i386)</span>
+            <span class="step-label">1. Architecture native (le dépôt APT CHAD prend en charge amd64 et arm64)</span>
             <div class="command">dpkg --print-architecture<button class="copy" data-copy="dpkg --print-architecture">Copier</button></div>
           </div>
           <div class="step">
             <span class="step-label">2. Vérifier si APT connaît le paquet</span>
             <div class="command">apt-cache policy chad<button class="copy" data-copy="apt-cache policy chad">Copier</button></div>
           </div>
-          <p>Si <code>Candidate: (none)</code> apparaît, même après <code>sudo apt update</code>, ne désactive pas la vérification des signatures. Sur amd64 ou i386, renouvelle les index CHAD :</p>
+          <p>Si <code>Candidate: (none)</code> apparaît, même après <code>sudo apt update</code>, ne désactive pas la vérification des signatures. Sur amd64 ou arm64, renouvelle les index CHAD :</p>
           <div class="step">
             <div class="command">sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD* && sudo apt update<button class="copy" data-copy="sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD* && sudo apt update">Copier</button></div>
           </div>
-          <p>Vérifie ensuite <code>apt-cache policy chad</code>. Si aucune version candidate n'apparaît, utilise le paquet Debian direct ci-dessus. Pour une architecture autre que amd64 et i386, utilise également le paquet direct, compatible grâce à <code>Architecture: all</code>, sous réserve de Python 3.11+.</p>
+          <p>Vérifie ensuite <code>apt-cache policy chad</code>. Si aucune version candidate n'apparaît, utilise le paquet Debian direct ci-dessus. Sur une architecture autre que amd64 ou arm64, aucun paquet Linux CHAD n'est publié pour le moment.</p>
           <div class="notice">Le message <code>Hit: ... CHAD ... InRelease</code> ne suffit pas à confirmer que le paquet est installable. Ne configure jamais <code>trusted=yes</code> et ne désactive jamais <code>apt-secure</code>.</div>
         </div>
       </section>
@@ -251,8 +241,8 @@
           <p class="section-copy">Le paquet Debian ne contient pas d'environnement virtuel propre à une machine et n'exécute pas pip avec les privilèges système.</p>
         </div>
         <div class="requirements">
-          <div class="requirement"><strong>Python 3.11+</strong><span>Fourni par le système ou installé séparément.</span></div>
-          <div class="requirement"><strong>Debian / Ubuntu</strong><span>APT CHAD : amd64 et i386. Le paquet Debian est Architecture: all.</span></div>
+          <div class="requirement"><strong>Runtime autonome</strong><span>Python et Bun ne sont pas requis sur la machine cible.</span></div>
+          <div class="requirement"><strong>Debian / Ubuntu</strong><span>Paquets natifs amd64 et arm64 · glibc 2.17+ · libstdc++6.</span></div>
           <div class="requirement"><strong>Fournisseur de modèle</strong><span>Une clé API est nécessaire pour appeler un vrai modèle distant.</span></div>
         </div>
       </section>
@@ -285,13 +275,13 @@
     </main>
 
     <footer>
-      CHAD · Local-first software engineering agent · Version 0.1.0
+      CHAD · Local-first software engineering agent · Version __CHAD_VERSION__
     </footer>
   </div>
   <script>
-    const CHAD_VERSION = "0.1.0";
-    const aptEnabled = false;
-    const packageAvailable = false;
+    const CHAD_VERSION = "__CHAD_VERSION__";
+    const aptEnabled = __CHAD_APT_ENABLED__;
+    const packageAvailable = __CHAD_PACKAGE_AVAILABLE__;
     document.querySelectorAll("[data-version]").forEach((node) => { node.textContent = CHAD_VERSION; });
     document.getElementById("deb-card").classList.toggle("hidden", !packageAvailable);
     document.getElementById("apt-active").classList.toggle("hidden", !aptEnabled);

@@ -1,6 +1,6 @@
 # Contributing to CHAD
 
-Thank you for contributing. CHAD is being developed as a secure, local-first coding agent. Contributions should preserve clear subsystem boundaries and verifiable behavior.
+Thank you for contributing. CHAD is being developed as a secure, local-first coding agent. Contributions should follow accepted ADRs, including ADR-0004, and preserve clear subsystem boundaries and verifiable behavior.
 
 ## First steps
 1. Read `AGENTS.md` and the relevant specifications in `docs/`.
@@ -10,7 +10,9 @@ Thank you for contributing. CHAD is being developed as a secure, local-first cod
 5. Keep changes small enough to review.
 
 ## Development principles
-- Python owns application orchestration, runtime behavior, providers, TUI, and most integrations.
+- TypeScript/Node.js owns application orchestration, runtime behavior, providers, TUI, tools, and persistence, as decided by ADR-0004.
+- Bun is the preferred development and standalone-binary toolchain.
+- Python is limited to repository-maintenance scripts and the temporary legacy compatibility test harness; it must not enter production packages or installation instructions.
 - Rust is introduced only for a justified native component with a stable boundary.
 - Provider-specific API details belong in provider adapters.
 - Tools must have validated input schemas, structured results, timeouts, and permission classifications.

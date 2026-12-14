@@ -4,7 +4,7 @@
  */
 
 import { z } from 'zod';
-import type { TomlConfig, LogLevel, ProviderName, ModelName } from '../domain/contracts.js';
+import type { LogLevel, ProviderName, TomlConfig } from '../domain/contracts.js';
 
 // ============================================================================
 // Zod Schema

@@ -17,7 +17,7 @@ import { ShellTool, DEFAULT_SANDBOX_POLICY, type SandboxPolicy } from './shell.j
 import { GitStatusTool, GitDiffTool, GitLogTool, GitCommitTool, GitPushTool } from './git.js';
 
 export function createDefaultToolRegistry(
-  workspaceRoot: string,
+  _workspaceRoot: string,
   sandboxPolicy: SandboxPolicy = DEFAULT_SANDBOX_POLICY
 ): ToolRegistry {
   const registry = new ToolRegistry();

@@ -5,11 +5,11 @@ This roadmap describes intended milestones, not implemented capabilities. An ite
 ## M0 — Project foundation
 - Repository governance and contributor workflow.
 - Product and architecture specifications.
-- Python/Rust boundary and quality gates.
+- TypeScript/Node.js runtime boundary, Bun build, and quality gates.
 - CI baseline and issue taxonomy.
 
 ## M1 — Minimal application and TUI
-- Installable Python package and CLI entry point.
+- Installable TypeScript CLI and standalone native packages.
 - TUI shell with input, transcript, status, and cancellation.
 - Configuration loading and diagnostics.
 - Structured application logging.
@@ -62,9 +62,9 @@ This roadmap describes intended milestones, not implemented capabilities. An ite
 - External tool protocol evaluation.
 
 ## M9 — Rust components and release
-- Profile Python hot paths before porting.
+- Profile TypeScript hot paths before introducing native code.
 - Introduce Rust only where measurements justify it.
-- Packaging, release automation, compatibility policy, and benchmark suite.
+- Native `amd64`/`arm64` packaging, APT release automation, compatibility policy, and benchmark suite.
 
 ## Non-goals for early milestones
 - Web application or hosted multi-tenant service.

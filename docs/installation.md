@@ -2,34 +2,50 @@
 
 ## Compatibilité
 
-CHAD nécessite Python 3.11 ou supérieur. Le paquet Debian est architecture indépendante (`Architecture: all`) et utilise l'interpréteur système `/usr/bin/python3`.
+La version de production de CHAD est une application TypeScript compilée en exécutable autonome par Bun. Le paquet Debian installe le binaire dans `/usr/bin/chad` : **Python et Bun ne sont pas nécessaires sur la machine cible**.
 
-Le dépôt APT signé publie des index pour **amd64** et **i386** ; les deux référencent le même paquet indépendant de l'architecture (`Architecture: all`). Vérifie ton architecture et ta version de Python :
+Architectures Linux officiellement publiées :
+
+| Architecture Debian | Plateforme | Support |
+| --- | --- | --- |
+| `amd64` | Linux x86-64 | Oui |
+| `arm64` | Linux ARM 64 bits | Oui |
+| `i386` | Linux 32 bits x86 | Non |
+
+Le paquet dépend de `libc6` (glibc 2.17 ou plus récent) et de `libstdc++6`. Vérifie l'architecture avant l'installation :
 
 ```bash
 dpkg --print-architecture
-python3 --version
 ```
 
-- `amd64` ou `i386` : tu peux utiliser le dépôt APT signé si APT voit une version candidate de `chad`.
-- Toute autre architecture : utilise le paquet Debian direct, sous réserve d'avoir Python 3.11+.
+N'essaie pas d'installer un paquet `amd64` sur `arm64`, ni l'inverse.
 
-## Debian / Ubuntu — dépôt APT signé (amd64 et i386)
+## Debian / Ubuntu — dépôt APT signé
 
-C'est la méthode à privilégier sur les systèmes `amd64` et `i386` lorsque le paquet apparaît bien dans l'index APT. Elle permet de recevoir les mises à jour avec le gestionnaire de paquets.
+Le dépôt APT CHAD publie des paquets natifs `amd64` et `arm64`. Cette méthode permet de recevoir les mises à jour par le gestionnaire de paquets.
 
-### 1. Importer la clé et ajouter le dépôt
+### 1. Vérifier l'architecture
+
+```bash
+ARCH="$(dpkg --print-architecture)"
+case "$ARCH" in
+  amd64|arm64) echo "Architecture prise en charge : $ARCH" ;;
+  *) echo "Architecture non prise en charge : $ARCH" >&2; exit 1 ;;
+esac
+```
+
+### 2. Importer la clé et ajouter le dépôt
 
 ```bash
 sudo install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://sudomarc.github.io/CHAD/apt/KEY.asc \
   | sudo gpg --dearmor --yes -o /usr/share/keyrings/chad-archive-keyring.gpg
 
-echo "deb [arch=amd64,i386 signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
+echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/chad-archive-keyring.gpg] https://sudomarc.github.io/CHAD/apt stable main" \
   | sudo tee /etc/apt/sources.list.d/chad.list
 ```
 
-### 2. Actualiser et vérifier que le paquet est indexé
+### 3. Actualiser et vérifier la version candidate
 
 ```bash
 sudo apt update
@@ -38,13 +54,12 @@ apt-cache policy chad
 
 **Avant d'installer, vérifie que `apt-cache policy chad` affiche une version dans `Candidate`.** Le message `Hit: ... CHAD ... InRelease` confirme seulement que les métadonnées signées du dépôt ont été récupérées ; il ne prouve pas que l'index des paquets a été chargé.
 
-Si `Candidate: (none)` apparaît, ne répète pas simplement `sudo apt install chad`. Suis la section [Dépannage](#depannage) ou utilise le paquet Debian direct.
-
-### 3. Installer et mettre à jour
+### 4. Installer et vérifier
 
 ```bash
 sudo apt install chad
 chad --version
+chad --help
 ```
 
 Pour mettre à jour :
@@ -60,65 +75,61 @@ Pour désinstaller :
 sudo apt remove chad
 ```
 
-## Paquet Debian direct — solution de secours
+## Paquet Debian direct
 
-Utilise cette méthode si ton architecture n'est ni `amd64` ni `i386`, ou si APT ne présente aucune version candidate pour CHAD.
+Utilise cette méthode si le dépôt APT n'est pas activé ou si APT ne présente aucune version candidate.
 
-1. Ouvre le [site officiel d'installation](https://sudomarc.github.io/CHAD/) et relève la version affichée.
-2. Remplace `0.1.3` ci-dessous par cette version, puis télécharge et installe le paquet :
-
-```bash
-VERSION="0.1.3"
-curl -fLO "https://sudomarc.github.io/CHAD/downloads/chad_${VERSION}_all.deb"
-sudo apt install "./chad_${VERSION}_all.deb"
-```
-
-3. Vérifie l'installation :
+La version source est définie dans `package.json`. Pour un pré-release, le séparateur est converti au format Debian : `0.2.0-dev` devient `0.2.0~dev`.
 
 ```bash
+VERSION="0.2.0-dev"
+DEB_VERSION="${VERSION%%-*}"
+if [[ "$VERSION" == *-* ]]; then
+  DEB_VERSION="${VERSION%%-*}~${VERSION#*-}"
+fi
+ARCH="$(dpkg --print-architecture)"
+
+case "$ARCH" in
+  amd64|arm64) ;;
+  *) echo "Architecture non prise en charge : $ARCH" >&2; exit 1 ;;
+esac
+
+PACKAGE="chad_${DEB_VERSION}_${ARCH}.deb"
+curl -fLO "https://sudomarc.github.io/CHAD/downloads/$PACKAGE"
+sudo apt install "./$PACKAGE"
 chad --version
-chad --help
 ```
 
-APT résout les dépendances du fichier local à partir des dépôts Debian configurés. Cette méthode **n'ajoute pas** le dépôt APT de CHAD : pour mettre à jour CHAD, télécharge et installe le nouveau fichier `.deb` publié sur le site.
+Cette méthode n'ajoute pas le dépôt APT CHAD. Pour mettre à jour CHAD, télécharge et installe le nouveau fichier `.deb` de ton architecture.
 
-## Installation depuis les sources avec pipx
+## Développement depuis les sources
 
-Utilise cette méthode pour installer la version présente sur Git et isoler CHAD dans son propre environnement Python. Elle nécessite Python 3.11+.
+Cette section concerne les contributeurs, pas l'installation sur une machine cible.
+
+Prérequis : Node.js 22+ et Bun. À la racine du dépôt :
 
 ```bash
-sudo apt update
-sudo apt install pipx python3-venv git
-pipx ensurepath
-pipx install git+https://github.com/sudomarc/CHAD.git
+bun install
+bun run typecheck
+bun run lint
+bun run test
+bun build --compile --outfile chad src/cli/index.ts
+./chad --version
 ```
 
-L'interface TUI utilise Textual. Pour installer cette dépendance dans l'environnement pipx :
-
-```bash
-pipx inject chad "textual>=8.0"
-```
+Les sources Python historiques de `src/chad/` et leur suite de tests sont conservées temporairement pendant la vérification de parité issue d'ADR-0004. Elles ne sont pas utilisées par les paquets Debian ni par les instructions d'installation de CHAD. Les scripts Python restants servent uniquement à la maintenance du dépôt APT et du site d'installation.
 
 ## Premières commandes
 
+Après installation :
+
 ```bash
 chad --version
 chad --help
-chad tui
+chad run "Inspecte ce dépôt et résume son architecture"
 ```
 
-Dans la TUI, utilise :
-
-- `/provider` : charge les modèles du fournisseur configuré (NVIDIA NIM par défaut si aucun fournisseur n'est défini).
-- `/provider nvidia`, `/provider openai`, `/provider google` ou `/provider anthropic` : parcourt un catalogue précis.
-- `/provider providers` : affiche les catalogues disponibles.
-- `/provider use 1` : enregistre le modèle numéro 1 dans `chad.toml`.
-
-Les prix viennent de Models.dev (USD par million de tokens). Un prix nul est un tarif de référence à zéro, pas une garantie d'accès illimité ou de disponibilité sur ton compte. Les modèles sans prix publié apparaissent comme « tarif inconnu ». L'accès gratuit NVIDIA reste un accès d'essai/prototypage avec limites et conditions de production.
-
-La sélection modifie `chad.toml` pour les prochains `chad run`. La TUI actuelle reste un shell autonome et n'exécute pas encore l'agent directement.
-
-Sans fournisseur configuré, CHAD utilise son fournisseur fictif de test. Pour appeler un vrai modèle, configure un fournisseur dans `chad.toml` et définis la variable d'environnement API correspondante. Ne stocke jamais de clé API dans le dépôt.
+Sans fournisseur explicitement configuré, CHAD utilise son fournisseur fictif déterministe de test. Configure un fournisseur et sa clé API avant d'attendre des réponses d'un vrai modèle.
 
 ## Configuration d'un fournisseur
 
@@ -130,7 +141,7 @@ provider = "openai"
 model = "MODEL_ID"
 ```
 
-Définis ensuite la variable d'environnement correspondant au fournisseur. Pour NVIDIA NIM (API Catalog), utilise :
+Pour NVIDIA NIM (API Catalog), par exemple :
 
 ```toml
 [chad]
@@ -138,7 +149,7 @@ provider = "nvidia"
 model = "nvidia/nemotron-3.5-lightning-30b-a3b"
 ```
 
-Dans le terminal où tu lances CHAD, définis la clé sans la placer dans `chad.toml` :
+Définis la clé API dans l'environnement du terminal, sans l'inscrire dans `chad.toml` :
 
 ```bash
 read -rsp "NVIDIA API key: " NVIDIA_API_KEY
@@ -147,11 +158,9 @@ export NVIDIA_API_KEY
 chad run "Inspecte ce dépôt et résume son architecture"
 ```
 
-La clé reste dans l'environnement de ce terminal. Ne la committe pas et ne la partage pas dans un dépôt ou un journal. Le modèle ci-dessus est un exemple : vérifie son identifiant et sa disponibilité dans le catalogue NVIDIA.
+Pour OpenAI, Anthropic, Google Gemini ou LapisLLM, utilise respectivement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` ou `LAPISLLM_API_KEY`. Le nom du modèle dépend du fournisseur et de ton compte.
 
-Pour OpenAI, Anthropic, Gemini ou LapisLLM, utilise respectivement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` ou `LAPISLLM_API_KEY`. Le nom du modèle dépend du fournisseur et de ton compte.
-
-La configuration des fournisseurs s'applique à `chad run`. La commande `chad tui` reste pour l'instant une interface autonome, sans runtime agent connecté.
+Ne committe jamais une clé API et ne la partage pas dans un dépôt ou un journal.
 
 ## Dépannage
 
@@ -159,7 +168,7 @@ La configuration des fournisseurs s'applique à `chad run`. La commande `chad tu
 
 Un dépôt peut répondre avec `InRelease` sans que le paquet soit présent dans l'index APT utilisable par ta machine.
 
-Commence par vérifier :
+Vérifie :
 
 ```bash
 dpkg --print-architecture
@@ -168,8 +177,8 @@ grep -Rns 'sudomarc.github.io/CHAD' \
   /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null
 ```
 
-- Si l'architecture native n'est ni `amd64` ni `i386`, utilise le [paquet Debian direct](#paquet-debian-direct--solution-de-secours).
-- Si l'architecture est `amd64` ou `i386` mais que `Candidate` vaut `(none)`, force le renouvellement des seuls index CHAD puis vérifie à nouveau :
+- Si l'architecture native n'est ni `amd64` ni `arm64`, les paquets Linux CHAD ne sont pas compatibles avec cette machine.
+- Si l'architecture est prise en charge mais que `Candidate` vaut `(none)`, renouvelle les seuls index CHAD :
 
 ```bash
 sudo rm -f /var/lib/apt/lists/*sudomarc.github.io*CHAD*
@@ -177,22 +186,21 @@ sudo apt update
 apt-cache policy chad
 ```
 
-- Si `Candidate` reste à `(none)`, installe le fichier `.deb` depuis le [site officiel](https://sudomarc.github.io/CHAD/). Le dépôt APT doit être corrigé côté publication ; ne désactive pas `apt-secure`.
+- Si aucune version candidate n'apparaît, utilise le [paquet Debian direct](#paquet-debian-direct).
 
-Les erreurs provenant d'un autre dépôt (par exemple un dépôt tiers inaccessible) sont distinctes du dépôt CHAD. Ne les confonds pas avec une erreur de signature ou d'index CHAD.
+Ne désactive jamais `apt-secure`, n'utilise pas `trusted=yes` et n'ajoute pas de dépôt non signé.
 
 ### Autres problèmes
 
-- **Python trop ancien :** CHAD exige Python 3.11+. Vérifie avec `python3 --version`.
+- **Bibliothèque manquante :** vérifie que `libc6` et `libstdc++6` sont installés depuis les dépôts Debian/Ubuntu.
 - **Signature APT invalide :** vérifie que la clé `KEY.asc` provient du site officiel et que l'horloge système est correcte.
-- **Commande `chad tui` indisponible :** installe Textual avec `pipx inject chad "textual>=8.0"`.
-- **Le modèle ne répond pas comme attendu :** vérifie le fournisseur, l'identifiant du modèle et la variable d'environnement de la clé API.
-
-Ne désactive jamais la vérification des signatures, n'utilise pas `trusted=yes` et n'ajoute pas de dépôt non signé.
+- **Le modèle ne répond pas :** vérifie le fournisseur, l'identifiant du modèle et la variable d'environnement de la clé API.
 
 ## Publication du dépôt APT (mainteneurs)
 
-Le workflow GitHub Actions construit le paquet Debian et le site. Il publie le dépôt APT uniquement si les secrets suivants sont disponibles :
+Le workflow GitHub Actions construit les exécutables sur des runners Linux natifs x86-64 et ARM64, vérifie la version, le binaire et l'architecture ELF, puis crée un paquet Debian par architecture. Le workflow refuse de publier un index APT si l'un des deux paquets est manquant ou si leurs métadonnées ne correspondent pas.
+
+Le dépôt APT signé est publié uniquement si les secrets suivants sont disponibles :
 
 - `CHAD_APT_GPG_PRIVATE_KEY` : clé privée ASCII-armored dédiée à la signature de l'archive.
 - `CHAD_APT_GPG_PASSPHRASE` : facultatif, si la clé privée est protégée par une phrase secrète.

@@ -156,7 +156,7 @@ export class AnthropicProvider implements Provider {
 
     for (const m of messages) {
       if (m.role === 'system') {
-        system += m.content + '\n';
+        system += `${m.content}\n`;
       } else {
         const role = m.role === 'user' ? 'user' : 'assistant';
         chatMessages.push({ role, content: m.content });

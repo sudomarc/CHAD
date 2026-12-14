@@ -9,7 +9,6 @@ import type {
   ModelResponse,
   StreamChunk,
   ToolSchema,
-  ToolCall,
 } from '../contracts.js';
 import type { Message } from '../../domain/contracts.js';
 
@@ -128,7 +127,7 @@ export class GoogleProvider implements Provider {
 
     for (const m of messages) {
       if (m.role === 'system') {
-        systemInstruction += m.content + '\n';
+        systemInstruction += `${m.content}\n`;
       } else if (m.role === 'tool') {
         contents.push({
           role: 'function',

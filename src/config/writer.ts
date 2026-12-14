@@ -8,8 +8,6 @@ import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
 
-const CONFIG_FILENAME = 'chad.toml';
-
 // ============================================================================
 // Atomic Write
 // ============================================================================
@@ -91,8 +89,8 @@ export async function saveProviderModel(options: SaveProviderModelOptions): Prom
     // Find end of [chad] section
     let tableEnd = lines.length;
     for (let i = tableStart + 1; i < lines.length; i++) {
-      const line = lines[i]!;
-      if (/^\s*\[{1,2}[^]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
+      const line = lines[i];
+      if (line !== undefined && /^\s*\[{1,2}[^\]]+\]{1,2}\s*(?:#.*)?$/.test(line)) {
         tableEnd = i;
         break;
       }

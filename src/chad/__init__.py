@@ -1,7 +1,7 @@
-"""CHAD: local-first general-purpose coding agent.
+"""Legacy Python compatibility package.
 
-The package keeps the orchestration layer in Python. Provider adapters,
-tools, TUI, persistence, and security boundaries remain separate modules.
+The production CHAD CLI and runtime are implemented in TypeScript (ADR-0004).
+This package remains temporarily for compatibility tests and is not shipped.
 """
 
-__version__ = "0.1.3"
+__version__ = "0.2.0-dev"

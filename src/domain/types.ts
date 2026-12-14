@@ -81,7 +81,7 @@ export async function retry<T>(
     readonly shouldRetry?: (error: Error) => boolean;
   }
 ): Promise<T> {
-  let lastError: Error;
+  let lastError: Error | undefined;
   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
     try {
       return await fn();
@@ -90,13 +90,13 @@ export async function retry<T>(
       if (attempt === options.maxAttempts) break;
       if (options.shouldRetry && !options.shouldRetry(lastError)) break;
       const delay = Math.min(
-        options.baseDelayMs * Math.pow(2, attempt - 1),
+        options.baseDelayMs * 2 ** (attempt - 1),
         options.maxDelayMs
       );
       await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
-  throw lastError!;
+  throw lastError ?? new Error('Retry attempts exhausted without an error.');
 }
 
 // ============================================================================
@@ -217,6 +217,6 @@ export function getEnvBool(key: string, defaultValue = false): boolean {
 export function getEnvInt(key: string, defaultValue: number): number {
   const value = process.env[key];
   if (value === undefined) return defaultValue;
-  const parsed = parseInt(value, 10);
-  return isNaN(parsed) ? defaultValue : parsed;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isNaN(parsed) ? defaultValue : parsed;
 }

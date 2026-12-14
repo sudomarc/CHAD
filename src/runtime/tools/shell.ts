@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, resolveWithin, WorkspaceEscapeError } from './base.js';
+import { BaseTool, resolveWithin } from './base.js';
 import type { SandboxPolicy } from '../permissions/sandbox.js';
 
 // ============================================================================
@@ -49,8 +49,10 @@ export class ShellTool extends BaseTool {
 
   protected async execute(args: z.infer<typeof ShellSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
     const cwd = args.cwd ? resolveWithin(context.workspaceRoot, args.cwd) : context.workspaceRoot;
-    const command = args.command[0]!;
-    const commandArgs = args.command.slice(1);
+    const [command, ...commandArgs] = args.command;
+    if (!command) {
+      throw new Error('Shell command must include an executable.');
+    }
 
     // Build bwrap command if sandbox enabled
     let fullCommand: string;
@@ -113,7 +115,7 @@ export class ShellTool extends BaseTool {
     args: string[],
     cwd: string,
     env?: Record<string, string>,
-    timeoutSeconds: number = 30,
+    timeoutSeconds = 30,
     abortSignal?: AbortSignal
   ): Promise<ToolResult> {
     return new Promise((resolve) => {

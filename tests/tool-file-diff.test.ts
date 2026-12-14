@@ -59,6 +59,18 @@ describe('WriteTool', () => {
     expect(result.diff?.after).toContain('content truncated');
     expect(result.diff?.after.length).toBeLessThan(100_000);
   });
+
+  it('cuts the content of a large file that is overwritten', async () => {
+    await writeFile(join(workspace, 'big.txt'), 'y'.repeat(200_000), 'utf-8');
+
+    const tool = new WriteTool();
+    const result = await tool.call({ path: 'big.txt', content: 'small\n' }, context());
+
+    expect(result.diff?.truncated).toBe(true);
+    expect(result.diff?.before).toContain('content truncated');
+    // Only the beginning of the file is read: the whole file is not loaded.
+    expect(result.diff?.before.length).toBeLessThan(70_000);
+  });
 });
 
 describe('EditTool', () => {

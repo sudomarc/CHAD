@@ -2,7 +2,8 @@
  * Filesystem tools: Read, Write, Edit, MultiEdit, List, Glob, Grep.
  */
 
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { glob } from 'glob';
 import { z } from 'zod';
@@ -54,16 +55,29 @@ function boundContent(content: string): { content: string; truncated: boolean } 
  * Read the content of a file before a change.
  *
  * A file that does not exist yet has no content: the change then shows every
- * line as added.
+ * line as added. Only the beginning of a large file is read: the change is
+ * cut anyway, and a file of several megabytes must not fill the memory of
+ * the process.
  */
 async function readExistingContent(filePath: string): Promise<string> {
+  let handle: FileHandle;
   try {
-    return await readFile(filePath, 'utf-8');
+    handle = await open(filePath, 'r');
   } catch (error) {
     if (isMissingFileError(error)) {
       return '';
     }
     throw error;
+  }
+
+  try {
+    // One byte more than the limit: it tells the caller that the file is
+    // larger than what was read.
+    const buffer = Buffer.alloc(MAX_DIFF_CONTENT_CHARS + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, bytesRead).toString('utf-8');
+  } finally {
+    await handle.close();
   }
 }
 

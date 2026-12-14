@@ -22,6 +22,12 @@ Each adapter is independently testable with mocked HTTP/API responses. Live inte
 ## Streaming
 Use native provider streaming when available. If unavailable, return a completed response and communicate that limitation. Never split a completed response into fake token events.
 
+The rule is enforced by the code: the base class of the adapters has no
+default streaming, so an adapter that does not implement `streamRequest`
+cannot inherit a simulated one. The runtime then asks the provider for a
+completed response and shows it as it is: no `model_stream_chunk` event is
+emitted for a provider that has no native stream.
+
 ## Errors and retries
 Normalize authentication, rate-limit, timeout, invalid-request, unavailable-model, and provider-server errors. Retry only transient failures, with bounded backoff and no duplicate tool execution.
 

@@ -23,8 +23,8 @@ import type {
   RuntimeEventType,
 } from '../domain/events.js';
 import { EventBus } from '../domain/events.js';
-import { parseJsonObjectStrict } from '../gateway/adapters/json.js';
 import type { ModelResponse, Provider, StreamChunk } from '../gateway/contracts.js';
+import { parseJsonObjectStrict } from '../gateway/json.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
 import type { ToolRegistry } from './tools/base.js';
 

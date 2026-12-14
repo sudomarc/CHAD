@@ -16,7 +16,7 @@ import type {
   ProviderName,
   ProviderRegistry,
 } from './contracts.js';
-import type { ModelResponse, StreamChunk, ToolSchema } from './contracts.js';
+import type { ModelResponse, ToolSchema } from './contracts.js';
 
 // ============================================================================
 // Fake Provider (for testing)
@@ -166,23 +166,15 @@ export abstract class BaseProvider implements Provider {
     tools: readonly ToolSchema[]
   ): Promise<ModelResponse>;
 
-  async *streamRequest(
-    model: ModelName,
-    messages: readonly Message[],
-    tools: readonly ToolSchema[]
-  ): AsyncIterable<StreamChunk> {
-    // Default implementation: non-streaming fallback
-    const response = await this.request(model, messages, tools);
-    if (response.content) {
-      yield { type: 'content', text: response.content };
-    }
-    for (const toolCall of response.toolCalls) {
-      yield { type: 'tool_call', toolCall };
-    }
-    if (response.usage) {
-      yield { type: 'usage', usage: response.usage };
-    }
-  }
+  /**
+   * There is no default streaming here.
+   *
+   * A provider that does not implement `streamRequest` has no native
+   * stream: the runtime then asks for a completed response and shows it as
+   * it is. Splitting a completed response into chunks would simulate a
+   * stream that does not exist, and the interface would show a progress
+   * that the provider never sent.
+   */
 
   protected formatMessages(messages: readonly Message[]): Array<{ role: string; content: string }> {
     return messages.map((m) => ({

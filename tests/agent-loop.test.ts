@@ -86,6 +86,37 @@ class ScriptedProvider implements Provider {
   }
 }
 
+/** Provider that has no native stream: it only answers with a response. */
+class CompletedResponseProvider implements Provider {
+  readonly name = 'completed';
+
+  constructor(private readonly script: ModelResponse[]) {}
+
+  capabilitiesFor() {
+    return {
+      model: 'scripted-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(_model: string, messages: readonly Message[], _tools: readonly ToolSchema[]) {
+    this.calls.push([...messages]);
+    const next = this.script.shift();
+    if (!next) {
+      throw new Error('CompletedResponseProvider ran out of responses');
+    }
+    return next;
+  }
+
+  readonly calls: Message[][] = [];
+}
+
 /** Tool that changes a file and carries the change in its result. */
 class WriteToolDouble extends BaseTool {
   constructor() {
@@ -359,6 +390,39 @@ describe('AgentLoop streaming', () => {
 
     expect(report.outcome).toBe('completed');
     expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+  });
+
+  it('does not simulate a stream for a provider that has none', async () => {
+    const events: RuntimeEvent[] = [];
+    // The provider has no native stream: the runtime must ask for a
+    // completed response, and must not split it into chunks that the
+    // provider never sent.
+    const provider = new CompletedResponseProvider([response('plain answer')]);
+    const task = new Task('task-no-stream', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+
+    const assistant = task.messages.find((message) => message.role === 'assistant');
+    expect(assistant?.content).toBe('plain answer');
   });
 });
 

@@ -13,7 +13,7 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
-import { parseJsonObjectStrict } from './json.js';
+import { parseJsonObjectStrict } from '../json.js';
 
 export abstract class OpenAICompatibleProvider implements Provider {
   abstract readonly name: string;

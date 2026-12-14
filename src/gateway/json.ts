@@ -1,5 +1,10 @@
 /**
- * Shared JSON helpers for provider adapters.
+ * Shared JSON helpers of the gateway.
+ *
+ * The helpers are provider-neutral: the adapters use them to read the
+ * arguments of a tool, and the runtime uses them to read the arguments of
+ * a call that arrived by another way. They live outside of `adapters/` so
+ * that the runtime does not depend on an adapter.
  */
 
 /**

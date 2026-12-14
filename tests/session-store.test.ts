@@ -1,0 +1,130 @@
+/**
+ * Session store: CRUD over sessions, tasks, messages and tool results.
+ */
+
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Task } from '../src/domain/contracts.js';
+import type { SessionId } from '../src/domain/contracts.js';
+import { SessionStore } from '../src/runtime/sessions/store.js';
+
+let workspace: string;
+let store: SessionStore;
+
+beforeEach(async () => {
+  workspace = await mkdtemp(join(tmpdir(), 'chad-session-'));
+  store = new SessionStore(join(workspace, 'sessions.db'));
+});
+
+afterEach(async () => {
+  store.close();
+  await rm(workspace, { recursive: true, force: true });
+});
+
+describe('SessionStore sessions', () => {
+  it('creates and lists sessions', () => {
+    const id = store.createSession();
+
+    expect(store.listSessions().map((session) => session.id)).toEqual([id]);
+    expect(store.getSession(id)?.id).toBe(id);
+    expect(store.getSession('sess-missing' as SessionId)).toBeNull();
+  });
+
+  it('deletes a session with its tasks, messages and tool results', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-1', 'do the thing');
+    task.messages = [
+      { id: 'm1', role: 'user', content: 'do the thing' },
+      { id: 'm2', role: 'assistant', content: 'done' },
+    ];
+    task.results = [{ toolCallId: 'call-1', name: 'read', output: 'file contents' }];
+
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+    for (const result of task.results) {
+      store.saveToolResult(task.id, result);
+    }
+
+    expect(store.listTasks(sessionId)).toHaveLength(1);
+    expect(store.deleteSession(sessionId)).toBe(true);
+    expect(store.getSession(sessionId)).toBeNull();
+    expect(store.listTasks(sessionId)).toHaveLength(0);
+    expect(store.getLatestTask(sessionId)).toBeNull();
+    // Deleting a session that is already gone is not an error.
+    expect(store.deleteSession(sessionId)).toBe(false);
+  });
+});
+
+describe('SessionStore tasks', () => {
+  it('restores a task with its messages, tool calls and results', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-2', 'read the file');
+    task.status = 'completed';
+    task.messages = [
+      { id: 'm1', role: 'system', content: 'You are CHAD.' },
+      { id: 'm2', role: 'user', content: 'read the file' },
+      {
+        id: 'm3',
+        role: 'assistant',
+        content: 'reading',
+        toolCalls: [{ id: 'call-1', name: 'read', arguments: { path: 'a.txt' } }],
+      },
+      { id: 'm4', role: 'tool', content: 'file contents', toolCallId: 'call-1' },
+    ];
+    task.results = [{ toolCallId: 'call-1', name: 'read', output: 'file contents' }];
+
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+    for (const result of task.results) {
+      store.saveToolResult(task.id, result);
+    }
+
+    const restored = store.getTask(task.id);
+    expect(restored).not.toBeNull();
+    expect(restored?.description).toBe('read the file');
+    expect(restored?.status).toBe('completed');
+    expect(restored?.provider).toBe('fake');
+    expect(restored?.model).toBe('fake-model');
+    expect(restored?.messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+    ]);
+    // The tool call survives the round trip, so a resumed conversation can be
+    // replayed to a provider.
+    expect(restored?.messages[2]?.toolCalls).toEqual([
+      { id: 'call-1', name: 'read', arguments: { path: 'a.txt' } },
+    ]);
+    expect(restored?.messages[3]?.toolCallId).toBe('call-1');
+    expect(restored?.results).toEqual([
+      { toolCallId: 'call-1', name: 'read', output: 'file contents', id: expect.any(String) },
+    ]);
+
+    expect(store.getLatestTask(sessionId)?.id).toBe(task.id);
+  });
+
+  it('ignores a damaged tool call column instead of failing to load', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-3', 'broken history');
+    store.saveTask(task, sessionId);
+
+    // Write an unparsable value directly to simulate a damaged row.
+    store.saveMessage(task.id, { id: 'm1', role: 'assistant', content: 'hello' });
+    const db = (
+      store as unknown as {
+        db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } };
+      }
+    ).db;
+    db.prepare('UPDATE messages SET tool_calls = ? WHERE task_id = ?').run('{oops', task.id);
+
+    const restored = store.getTask(task.id);
+    expect(restored?.messages[0]?.toolCalls).toEqual([]);
+  });
+});

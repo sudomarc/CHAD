@@ -2,15 +2,16 @@
  * Google Gemini generateContent API adapter.
  */
 
+import type { Message } from '../../domain/contracts.js';
+import { redact } from '../../security/redaction.js';
 import type {
+  ModelResponse,
   Provider,
   ProviderCapabilities,
   ProviderConfig,
-  ModelResponse,
   StreamChunk,
   ToolSchema,
 } from '../contracts.js';
-import type { Message } from '../../domain/contracts.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -44,7 +45,11 @@ export class GoogleProvider implements Provider {
     };
   }
 
-  async request(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse> {
+  async request(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
     const { contents, systemInstruction } = this.formatMessages(messages);
     const body: Record<string, unknown> = { contents };
 
@@ -53,20 +58,26 @@ export class GoogleProvider implements Provider {
     }
 
     if (tools.length > 0) {
-      body.tools = [{
-        function_declarations: tools.map(t => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
-        })),
-      }];
+      body.tools = [
+        {
+          function_declarations: tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.inputSchema,
+          })),
+        },
+      ];
     }
 
     const response = await this.post(`/models/${model}:generateContent`, body);
     return this.parseResponse(response, model);
   }
 
-  async *streamRequest(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk> {
+  async *streamRequest(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
     const { contents, systemInstruction } = this.formatMessages(messages);
     const body: Record<string, unknown> = { contents };
 
@@ -75,13 +86,15 @@ export class GoogleProvider implements Provider {
     }
 
     if (tools.length > 0) {
-      body.tools = [{
-        function_declarations: tools.map(t => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
-        })),
-      }];
+      body.tools = [
+        {
+          function_declarations: tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.inputSchema,
+          })),
+        },
+      ];
     }
 
     const stream = await this.postStream(`/models/${model}:streamGenerateContent`, body);
@@ -121,30 +134,71 @@ export class GoogleProvider implements Provider {
     }
   }
 
-  private formatMessages(messages: readonly Message[]): { contents: any[]; systemInstruction?: string } {
+  /**
+   * Convert the neutral message history into the Gemini `contents` format.
+   *
+   * Gemini pairs a model turn containing `functionCall` parts with a user
+   * turn containing the matching `function_response` parts. The response
+   * must repeat the function name, so the names are collected from the
+   * assistant turns while the history is walked. The results of one batch
+   * share a single turn, in call order.
+   */
+  private formatMessages(messages: readonly Message[]): {
+    contents: any[];
+    systemInstruction?: string;
+  } {
     let systemInstruction = '';
     const contents: any[] = [];
+    /** Function name for every tool call id seen so far. */
+    const functionNames = new Map<string, string>();
+    /** Whether the last content is a turn of tool results. */
+    let lastWasToolResult = false;
 
     for (const m of messages) {
       if (m.role === 'system') {
         systemInstruction += `${m.content}\n`;
-      } else if (m.role === 'tool') {
-        contents.push({
-          role: 'function',
-          parts: [{
-            function_response: {
-              name: '', // We don't have the function name in tool result
-              response: { content: m.content },
-            },
-          }],
-        });
-      } else {
-        const role = m.role === 'user' ? 'user' : 'model';
-        contents.push({
-          role,
-          parts: [{ text: m.content }],
-        });
+        continue;
       }
+
+      if (m.role === 'tool') {
+        const name = m.toolCallId ? (functionNames.get(m.toolCallId) ?? '') : '';
+        const part = {
+          function_response: {
+            name,
+            response: { content: m.content },
+          },
+        };
+
+        const previous = lastWasToolResult ? contents.at(-1) : undefined;
+        if (previous) {
+          previous.parts.push(part);
+        } else {
+          contents.push({ role: 'user', parts: [part] });
+          lastWasToolResult = true;
+        }
+        continue;
+      }
+
+      if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+        const parts: any[] = [];
+        if (m.content) {
+          parts.push({ text: m.content });
+        }
+        for (const call of m.toolCalls) {
+          functionNames.set(call.id, call.name);
+          parts.push({ functionCall: { name: call.name, args: call.arguments } });
+        }
+        contents.push({ role: 'model', parts });
+        lastWasToolResult = false;
+        continue;
+      }
+
+      const role = m.role === 'user' ? 'user' : 'model';
+      contents.push({
+        role,
+        parts: [{ text: m.content }],
+      });
+      lastWasToolResult = false;
     }
 
     return {
@@ -171,7 +225,7 @@ export class GoogleProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`Google API error (${response.status}): ${errorText}`);
       }
 
@@ -185,7 +239,10 @@ export class GoogleProvider implements Provider {
     }
   }
 
-  private async postStream(endpoint: string, body: Record<string, unknown>): Promise<AsyncIterable<any>> {
+  private async postStream(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<AsyncIterable<any>> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
@@ -203,7 +260,7 @@ export class GoogleProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`Google API error (${response.status}): ${errorText}`);
       }
 
@@ -271,18 +328,24 @@ export class GoogleProvider implements Provider {
       }
     }
 
-    const stopReason = candidate.finishReason === 'STOP' ? 'end_turn'
-      : candidate.finishReason === 'MAX_TOKENS' ? 'max_tokens'
-      : candidate.finishReason === 'FUNCTION_CALL' ? 'tool_use'
-      : 'error';
+    const stopReason =
+      candidate.finishReason === 'STOP'
+        ? 'end_turn'
+        : candidate.finishReason === 'MAX_TOKENS'
+          ? 'max_tokens'
+          : candidate.finishReason === 'FUNCTION_CALL'
+            ? 'tool_use'
+            : 'error';
 
     return {
       content,
       toolCalls,
-      usage: response.usageMetadata ? {
-        inputTokens: response.usageMetadata.promptTokenCount ?? 0,
-        outputTokens: response.usageMetadata.candidatesTokenCount ?? 0,
-      } : undefined,
+      usage: response.usageMetadata
+        ? {
+            inputTokens: response.usageMetadata.promptTokenCount ?? 0,
+            outputTokens: response.usageMetadata.candidatesTokenCount ?? 0,
+          }
+        : undefined,
       stopReason,
       model: model as any,
     };

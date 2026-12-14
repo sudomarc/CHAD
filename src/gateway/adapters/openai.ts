@@ -2,16 +2,18 @@
  * OpenAI Chat Completions API adapter (also used for NVIDIA, LapisLLM, and other OpenAI-compatible APIs).
  */
 
+import type { Message } from '../../domain/contracts.js';
+import { redact } from '../../security/redaction.js';
 import type {
+  ModelResponse,
   Provider,
   ProviderCapabilities,
   ProviderConfig,
-  ModelResponse,
   StreamChunk,
-  ToolSchema,
   ToolCall,
+  ToolSchema,
 } from '../contracts.js';
-import type { Message, ToolCallId } from '../../domain/contracts.js';
+import { parseJsonObjectStrict } from './json.js';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 
@@ -45,7 +47,11 @@ export class OpenAIProvider implements Provider {
     };
   }
 
-  async request(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse> {
+  async request(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
     const body: Record<string, unknown> = {
       model,
       messages: this.formatMessages(messages),
@@ -53,7 +59,7 @@ export class OpenAIProvider implements Provider {
     };
 
     if (tools.length > 0) {
-      body.tools = tools.map(t => ({
+      body.tools = tools.map((t) => ({
         type: 'function',
         function: {
           name: t.name,
@@ -67,7 +73,11 @@ export class OpenAIProvider implements Provider {
     return this.parseResponse(response, model);
   }
 
-  async *streamRequest(model: string, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk> {
+  async *streamRequest(
+    model: string,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
     const body: Record<string, unknown> = {
       model,
       messages: this.formatMessages(messages),
@@ -75,7 +85,7 @@ export class OpenAIProvider implements Provider {
     };
 
     if (tools.length > 0) {
-      body.tools = tools.map(t => ({
+      body.tools = tools.map((t) => ({
         type: 'function',
         function: {
           name: t.name,
@@ -86,6 +96,10 @@ export class OpenAIProvider implements Provider {
     }
 
     const stream = await this.postStream('/chat/completions', body);
+    // The provider streams tool arguments as raw JSON fragments. Every
+    // fragment belongs to the call at its `index`; the identifier is only
+    // sent with the first fragment of a call, so it is remembered per index.
+    const toolCallIds = new Map<number, string>();
 
     for await (const chunk of stream) {
       const choice = chunk.choices?.[0];
@@ -97,19 +111,25 @@ export class OpenAIProvider implements Provider {
 
       if (choice.delta?.tool_calls) {
         for (const toolCall of choice.delta.tool_calls) {
-          if (toolCall.index === 0) {
-            if (toolCall.id) {
-              yield { type: 'tool_call', toolCall: {
-                id: toolCall.id,
-                name: toolCall.function?.name ?? '',
-                arguments: JSON.parse(toolCall.function?.arguments ?? '{}'),
-              }};
-            } else if (toolCall.function?.arguments) {
-              yield { type: 'tool_call_delta', toolCallId: '', partial: {
-                arguments: JSON.parse(toolCall.function.arguments),
-              }};
-            }
+          const index = toolCall.index ?? 0;
+          const name = toolCall.function?.name ?? '';
+          const argumentsDelta = toolCall.function?.arguments ?? '';
+
+          if (toolCall.id) {
+            toolCallIds.set(index, toolCall.id);
           }
+
+          const id = toolCall.id || toolCallIds.get(index) || '';
+          if (!id) {
+            continue;
+          }
+
+          yield {
+            type: 'tool_call_delta',
+            toolCallId: id,
+            partial: name ? { name } : {},
+            argumentsDelta,
+          };
         }
       }
 
@@ -127,8 +147,10 @@ export class OpenAIProvider implements Provider {
     }
   }
 
-  private formatMessages(messages: readonly Message[]): Array<{ role: string; content: string; tool_calls?: any[]; tool_call_id?: string }> {
-    return messages.map(m => {
+  private formatMessages(
+    messages: readonly Message[]
+  ): Array<{ role: string; content: string; tool_calls?: any[]; tool_call_id?: string }> {
+    return messages.map((m) => {
       if (m.role === 'tool') {
         return {
           role: 'tool',
@@ -140,7 +162,7 @@ export class OpenAIProvider implements Provider {
         return {
           role: 'assistant',
           content: m.content,
-          tool_calls: m.toolCalls.map(tc => ({
+          tool_calls: m.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function',
             function: {
@@ -165,7 +187,7 @@ export class OpenAIProvider implements Provider {
       const response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
           ...this.extraHeaders,
         },
@@ -176,7 +198,7 @@ export class OpenAIProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
       }
 
@@ -190,7 +212,10 @@ export class OpenAIProvider implements Provider {
     }
   }
 
-  private async postStream(endpoint: string, body: Record<string, unknown>): Promise<AsyncIterable<any>> {
+  private async postStream(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<AsyncIterable<any>> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
@@ -198,7 +223,7 @@ export class OpenAIProvider implements Provider {
       const response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${this.apiKey}`,
           'Content-Type': 'application/json',
           ...this.extraHeaders,
         },
@@ -209,7 +234,7 @@ export class OpenAIProvider implements Provider {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText = redact(await response.text(), this.apiKey);
         throw new Error(`OpenAI API error (${response.status}): ${errorText}`);
       }
 
@@ -266,34 +291,44 @@ export class OpenAIProvider implements Provider {
 
     if (message.tool_calls) {
       for (const tc of message.tool_calls) {
-        try {
-          toolCalls.push({
-            id: tc.id,
-            name: tc.function.name,
-            arguments: JSON.parse(tc.function.arguments),
-          });
-        } catch {
+        const parsed = parseJsonObjectStrict(tc.function.arguments);
+        if (!parsed) {
+          // The arguments are not valid JSON: the call is refused by the
+          // runtime instead of running the tool with empty arguments.
           toolCalls.push({
             id: tc.id,
             name: tc.function.name,
             arguments: {},
+            error: `Invalid tool arguments for '${tc.function.name}': the arguments are not valid JSON`,
           });
+          continue;
         }
+        toolCalls.push({
+          id: tc.id,
+          name: tc.function.name,
+          arguments: parsed,
+        });
       }
     }
 
-    const stopReason = choice.finish_reason === 'stop' ? 'end_turn'
-      : choice.finish_reason === 'length' ? 'max_tokens'
-      : choice.finish_reason === 'tool_calls' ? 'tool_use'
-      : 'error';
+    const stopReason =
+      choice.finish_reason === 'stop'
+        ? 'end_turn'
+        : choice.finish_reason === 'length'
+          ? 'max_tokens'
+          : choice.finish_reason === 'tool_calls'
+            ? 'tool_use'
+            : 'error';
 
     return {
       content,
       toolCalls,
-      usage: response.usage ? {
-        inputTokens: response.usage.prompt_tokens ?? 0,
-        outputTokens: response.usage.completion_tokens ?? 0,
-      } : undefined,
+      usage: response.usage
+        ? {
+            inputTokens: response.usage.prompt_tokens ?? 0,
+            outputTokens: response.usage.completion_tokens ?? 0,
+          }
+        : undefined,
       stopReason,
       model: model as any,
     };

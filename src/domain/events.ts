@@ -4,12 +4,12 @@
  */
 
 import type {
+  ModelName,
+  ProviderName,
   TaskId,
-  ToolCallId,
   TaskReport,
   TaskStatus,
-  ProviderName,
-  ModelName,
+  ToolCallId,
 } from './contracts.js';
 
 // ============================================================================
@@ -19,6 +19,7 @@ import type {
 export type RuntimeEventType =
   | 'user_message_accepted'
   | 'model_request_started'
+  | 'model_stream_chunk'
   | 'model_response_received'
   | 'tool_requested'
   | 'permission_required'
@@ -27,12 +28,6 @@ export type RuntimeEventType =
   | 'task_finished'
   | 'task_failed'
   | 'task_cancelled';
-
-export interface RuntimeEvent<T = unknown> {
-  readonly type: RuntimeEventType;
-  readonly timestamp: Date;
-  readonly payload: T;
-}
 
 // ============================================================================
 // Payload Types
@@ -51,10 +46,15 @@ export interface ModelRequestStartedPayload {
   readonly toolsCount: number;
 }
 
+export interface ModelStreamChunkPayload {
+  readonly text: string;
+}
+
 export interface ModelResponseReceivedPayload {
   readonly request: number;
   readonly toolCalls: number;
   readonly contentLength: number;
+  readonly content?: string;
   readonly error?: string;
   readonly usage?: {
     readonly inputTokens: number;
@@ -73,6 +73,8 @@ export interface PermissionRequiredPayload {
   readonly toolCallId: ToolCallId;
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly risk: 'read' | 'write' | 'execute' | 'dangerous';
+  /** `ask` waits for an interactive decision; `deny` is refused by policy. */
+  readonly decision: 'ask' | 'deny';
 }
 
 export interface ToolCompletedPayload {
@@ -80,6 +82,9 @@ export interface ToolCompletedPayload {
   readonly toolCallId: ToolCallId;
   readonly ok: boolean;
   readonly error?: string;
+  /** Tool output, truncated to a preview length for transport. */
+  readonly output?: string;
+  /** Full length of the tool output, in characters. */
   readonly outputLength?: number;
   readonly durationMs: number;
 }
@@ -110,46 +115,92 @@ export interface TaskCancelledPayload {
 }
 
 // ============================================================================
+// Event Map and Discriminated Union
+// ============================================================================
+
+export interface RuntimeEventMap {
+  user_message_accepted: UserMessageAcceptedPayload;
+  model_request_started: ModelRequestStartedPayload;
+  model_stream_chunk: ModelStreamChunkPayload;
+  model_response_received: ModelResponseReceivedPayload;
+  tool_requested: ToolRequestedPayload;
+  permission_required: PermissionRequiredPayload;
+  tool_completed: ToolCompletedPayload;
+  iteration_completed: IterationCompletedPayload;
+  task_finished: TaskFinishedPayload;
+  task_failed: TaskFailedPayload;
+  task_cancelled: TaskCancelledPayload;
+}
+
+/**
+ * A runtime event. The default type parameter is the union of every event, so
+ * `event.payload` is narrowed by switching on `event.type`.
+ */
+export type RuntimeEvent<T extends RuntimeEventType = RuntimeEventType> = T extends RuntimeEventType
+  ? {
+      readonly type: T;
+      readonly timestamp: Date;
+      readonly payload: RuntimeEventMap[T];
+    }
+  : never;
+
+// ============================================================================
 // Type Guards
 // ============================================================================
 
-export function isUserMessageAccepted(event: RuntimeEvent): event is RuntimeEvent<UserMessageAcceptedPayload> {
+export function isUserMessageAccepted(
+  event: RuntimeEvent
+): event is RuntimeEvent<'user_message_accepted'> {
   return event.type === 'user_message_accepted';
 }
 
-export function isModelRequestStarted(event: RuntimeEvent): event is RuntimeEvent<ModelRequestStartedPayload> {
+export function isModelRequestStarted(
+  event: RuntimeEvent
+): event is RuntimeEvent<'model_request_started'> {
   return event.type === 'model_request_started';
 }
 
-export function isModelResponseReceived(event: RuntimeEvent): event is RuntimeEvent<ModelResponseReceivedPayload> {
+export function isModelStreamChunk(
+  event: RuntimeEvent
+): event is RuntimeEvent<'model_stream_chunk'> {
+  return event.type === 'model_stream_chunk';
+}
+
+export function isModelResponseReceived(
+  event: RuntimeEvent
+): event is RuntimeEvent<'model_response_received'> {
   return event.type === 'model_response_received';
 }
 
-export function isToolRequested(event: RuntimeEvent): event is RuntimeEvent<ToolRequestedPayload> {
+export function isToolRequested(event: RuntimeEvent): event is RuntimeEvent<'tool_requested'> {
   return event.type === 'tool_requested';
 }
 
-export function isPermissionRequired(event: RuntimeEvent): event is RuntimeEvent<PermissionRequiredPayload> {
+export function isPermissionRequired(
+  event: RuntimeEvent
+): event is RuntimeEvent<'permission_required'> {
   return event.type === 'permission_required';
 }
 
-export function isToolCompleted(event: RuntimeEvent): event is RuntimeEvent<ToolCompletedPayload> {
+export function isToolCompleted(event: RuntimeEvent): event is RuntimeEvent<'tool_completed'> {
   return event.type === 'tool_completed';
 }
 
-export function isIterationCompleted(event: RuntimeEvent): event is RuntimeEvent<IterationCompletedPayload> {
+export function isIterationCompleted(
+  event: RuntimeEvent
+): event is RuntimeEvent<'iteration_completed'> {
   return event.type === 'iteration_completed';
 }
 
-export function isTaskFinished(event: RuntimeEvent): event is RuntimeEvent<TaskFinishedPayload> {
+export function isTaskFinished(event: RuntimeEvent): event is RuntimeEvent<'task_finished'> {
   return event.type === 'task_finished';
 }
 
-export function isTaskFailed(event: RuntimeEvent): event is RuntimeEvent<TaskFailedPayload> {
+export function isTaskFailed(event: RuntimeEvent): event is RuntimeEvent<'task_failed'> {
   return event.type === 'task_failed';
 }
 
-export function isTaskCancelled(event: RuntimeEvent): event is RuntimeEvent<TaskCancelledPayload> {
+export function isTaskCancelled(event: RuntimeEvent): event is RuntimeEvent<'task_cancelled'> {
   return event.type === 'task_cancelled';
 }
 
@@ -160,7 +211,7 @@ export function isTaskCancelled(event: RuntimeEvent): event is RuntimeEvent<Task
 export function createUserMessageAccepted(
   task: string,
   taskId: TaskId
-): RuntimeEvent<UserMessageAcceptedPayload> {
+): RuntimeEvent<'user_message_accepted'> {
   return {
     type: 'user_message_accepted',
     timestamp: new Date(),
@@ -174,11 +225,19 @@ export function createModelRequestStarted(
   provider: ProviderName,
   messagesCount: number,
   toolsCount: number
-): RuntimeEvent<ModelRequestStartedPayload> {
+): RuntimeEvent<'model_request_started'> {
   return {
     type: 'model_request_started',
     timestamp: new Date(),
     payload: { request, model, provider, messagesCount, toolsCount },
+  };
+}
+
+export function createModelStreamChunk(text: string): RuntimeEvent<'model_stream_chunk'> {
+  return {
+    type: 'model_stream_chunk',
+    timestamp: new Date(),
+    payload: { text },
   };
 }
 
@@ -187,12 +246,13 @@ export function createModelResponseReceived(
   toolCalls: number,
   contentLength: number,
   error?: string,
-  usage?: { inputTokens: number; outputTokens: number }
-): RuntimeEvent<ModelResponseReceivedPayload> {
+  usage?: { inputTokens: number; outputTokens: number },
+  content?: string
+): RuntimeEvent<'model_response_received'> {
   return {
     type: 'model_response_received',
     timestamp: new Date(),
-    payload: { request, toolCalls, contentLength, error, usage },
+    payload: { request, toolCalls, contentLength, error, usage, content },
   };
 }
 
@@ -200,7 +260,7 @@ export function createToolRequested(
   tool: string,
   toolCallId: ToolCallId,
   arguments_: Readonly<Record<string, unknown>>
-): RuntimeEvent<ToolRequestedPayload> {
+): RuntimeEvent<'tool_requested'> {
   return {
     type: 'tool_requested',
     timestamp: new Date(),
@@ -212,12 +272,13 @@ export function createPermissionRequired(
   tool: string,
   toolCallId: ToolCallId,
   arguments_: Readonly<Record<string, unknown>>,
-  risk: 'read' | 'write' | 'execute' | 'dangerous'
-): RuntimeEvent<PermissionRequiredPayload> {
+  risk: 'read' | 'write' | 'execute' | 'dangerous',
+  decision: 'ask' | 'deny' = 'ask'
+): RuntimeEvent<'permission_required'> {
   return {
     type: 'permission_required',
     timestamp: new Date(),
-    payload: { tool, toolCallId, arguments: arguments_, risk },
+    payload: { tool, toolCallId, arguments: arguments_, risk, decision },
   };
 }
 
@@ -227,12 +288,13 @@ export function createToolCompleted(
   ok: boolean,
   durationMs: number,
   error?: string,
+  output?: string,
   outputLength?: number
-): RuntimeEvent<ToolCompletedPayload> {
+): RuntimeEvent<'tool_completed'> {
   return {
     type: 'tool_completed',
     timestamp: new Date(),
-    payload: { tool, toolCallId, ok, error, outputLength, durationMs },
+    payload: { tool, toolCallId, ok, error, output, outputLength, durationMs },
   };
 }
 
@@ -240,7 +302,7 @@ export function createIterationCompleted(
   iteration: number,
   toolCallsInIteration: number,
   remainingBudget: { iterations: number; requests: number; toolCalls: number }
-): RuntimeEvent<IterationCompletedPayload> {
+): RuntimeEvent<'iteration_completed'> {
   return {
     type: 'iteration_completed',
     timestamp: new Date(),
@@ -248,7 +310,7 @@ export function createIterationCompleted(
   };
 }
 
-export function createTaskFinished(report: TaskReport): RuntimeEvent<TaskFinishedPayload> {
+export function createTaskFinished(report: TaskReport): RuntimeEvent<'task_finished'> {
   return {
     type: 'task_finished',
     timestamp: new Date(),
@@ -256,7 +318,11 @@ export function createTaskFinished(report: TaskReport): RuntimeEvent<TaskFinishe
   };
 }
 
-export function createTaskFailed(taskId: TaskId, error: string, status: TaskStatus): RuntimeEvent<TaskFailedPayload> {
+export function createTaskFailed(
+  taskId: TaskId,
+  error: string,
+  status: TaskStatus
+): RuntimeEvent<'task_failed'> {
   return {
     type: 'task_failed',
     timestamp: new Date(),
@@ -264,7 +330,10 @@ export function createTaskFailed(taskId: TaskId, error: string, status: TaskStat
   };
 }
 
-export function createTaskCancelled(taskId: TaskId, reason: string): RuntimeEvent<TaskCancelledPayload> {
+export function createTaskCancelled(
+  taskId: TaskId,
+  reason: string
+): RuntimeEvent<'task_cancelled'> {
   return {
     type: 'task_cancelled',
     timestamp: new Date(),
@@ -278,9 +347,13 @@ export function createTaskCancelled(taskId: TaskId, reason: string): RuntimeEven
 
 export type EventListener = (event: RuntimeEvent) => void | Promise<void>;
 
-export interface EventEmitter {
-  on(listener: EventListener): () => void;
+/** A destination for runtime events (the agent loop only emits to it). */
+export interface EventSink {
   emit(event: RuntimeEvent): Promise<void>;
+}
+
+export interface EventEmitter extends EventSink {
+  on(listener: EventListener): () => void;
 }
 
 // ============================================================================
@@ -307,7 +380,13 @@ export class EventBus implements EventEmitter {
         console.error('Event listener error:', error);
       }
     }
-    await Promise.allSettled(promises);
+
+    const results = await Promise.allSettled(promises);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        console.error('Event listener failed:', result.reason);
+      }
+    }
   }
 
   getListenerCount(): number {

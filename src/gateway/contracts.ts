@@ -5,10 +5,10 @@
 
 import type {
   Message,
+  ModelName,
+  ProviderName,
   ToolCall,
   ToolCallId,
-  ProviderName,
-  ModelName,
 } from '../domain/contracts.js';
 
 export type { ProviderName, ModelName, ToolCall } from '../domain/contracts.js';
@@ -50,8 +50,17 @@ export interface ModelResponse {
 export type StreamChunk =
   | { readonly type: 'content'; readonly text: string }
   | { readonly type: 'tool_call'; readonly toolCall: ToolCall }
-  | { readonly type: 'tool_call_delta'; readonly toolCallId: ToolCallId; readonly partial: Partial<ToolCall> }
-  | { readonly type: 'usage'; readonly usage: { readonly inputTokens: number; readonly outputTokens: number } }
+  | {
+      readonly type: 'tool_call_delta';
+      readonly toolCallId: ToolCallId;
+      readonly partial: Partial<ToolCall>;
+      /** Raw (possibly incomplete) JSON fragment appended to the tool arguments. */
+      readonly argumentsDelta?: string;
+    }
+  | {
+      readonly type: 'usage';
+      readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
+    }
   | { readonly type: 'error'; readonly error: Error };
 
 // ============================================================================
@@ -71,17 +80,23 @@ export interface ToolSchema {
 export interface Provider {
   readonly name: ProviderName;
   capabilitiesFor(model: ModelName): ProviderCapabilities;
-  request(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): Promise<ModelResponse>;
-  streamRequest?(model: ModelName, messages: readonly Message[], tools: readonly ToolSchema[]): AsyncIterable<StreamChunk>;
+  request(
+    model: ModelName,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse>;
+  streamRequest?(
+    model: ModelName,
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk>;
 }
 
 // ============================================================================
 // Provider Registry
 // ============================================================================
 
-export interface ProviderFactory {
-  (config: ProviderConfig): Provider;
-}
+export type ProviderFactory = (config: ProviderConfig) => Provider;
 
 export interface ProviderConfig {
   readonly apiKey?: string;
@@ -92,9 +107,16 @@ export interface ProviderConfig {
 
 export interface ProviderRegistry {
   register(name: ProviderName, factory: ProviderFactory): void;
+  /** Build a provider without credentials; `undefined` when it needs them. */
   get(name: ProviderName): Provider | undefined;
+  /** Whether a provider is registered, without instantiating it. */
+  has(name: ProviderName): boolean;
   list(): readonly ProviderName[];
-  createFromConfig(config: { provider: ProviderName; model?: ModelName; apiKey?: string }): Provider;
+  createFromConfig(config: {
+    provider: ProviderName;
+    model?: ModelName;
+    apiKey?: string;
+  }): Provider;
 }
 
 // ============================================================================

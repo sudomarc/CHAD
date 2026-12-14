@@ -7,14 +7,7 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "ignore": [
-      "node_modules",
-      "dist",
-      ".venv",
-      "src/chad",
-      "*.py",
-      "scripts/*.py"
-    ]
+    "ignore": ["node_modules", "dist", ".venv", "src/chad", "*.py", "scripts/*.py"]
   },
   "formatter": {
     "enabled": true,

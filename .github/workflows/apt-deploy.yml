@@ -62,7 +62,7 @@ jobs:
           BUN_TARGET: ${{ matrix.bun_target }}
           VERSION: ${{ steps.version.outputs.value }}
         run: |
-          bun build --compile --target="$BUN_TARGET" --outfile "$RUNNER_TEMP/chad" src/cli/index.ts
+          bun run scripts/build.ts --target="$BUN_TARGET" --outfile "$RUNNER_TEMP/chad"
           chmod 0755 "$RUNNER_TEMP/chad"
           file "$RUNNER_TEMP/chad"
           "$RUNNER_TEMP/chad" --version | tee "$RUNNER_TEMP/chad-version.txt"

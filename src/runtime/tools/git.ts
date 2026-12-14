@@ -3,9 +3,75 @@
  */
 
 import { z } from 'zod';
-import type { ToolResult } from '../../domain/contracts.js';
-import { BaseTool } from './base.js';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
+import { BaseTool, isSecretPath } from './base.js';
 import type { ShellTool } from './shell.js';
+
+/**
+ * Git configuration that disables command-executing features.
+ *
+ * `core.fsmonitor` runs a program during `git status`, `diff.external` and
+ * the textconv filters run a program during `git diff`, and
+ * `log.showSignature` starts a signature checker during `git log`. The
+ * read-only tools are allowed without a prompt, so those features are
+ * switched off: a repository configuration must not be able to execute code
+ * through a read-only tool.
+ */
+const SAFE_GIT_CONFIG = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.untrackedCache=false',
+  '-c',
+  'diff.external=',
+  '-c',
+  'diff.noprefix=false',
+  '-c',
+  'log.showSignature=false',
+];
+
+/**
+ * The paths that are excluded from a diff.
+ *
+ * A tracked `.env` with local changes appears in the patch of `git diff`.
+ * The read-only tools are allowed without a prompt, so the files that hold a
+ * secret are excluded from the patch: their content would end up in the
+ * context of the model.
+ */
+const PROTECTED_PATHS = [
+  '.env',
+  '.env.*',
+  '*.env',
+  '*.pem',
+  '*.key',
+  '*.p12',
+  '*.pfx',
+  '*.jks',
+  '*.keystore',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.htpasswd',
+  'credentials.json',
+  'secrets.json',
+];
+
+/**
+ * The pathspecs that exclude the protected files from a patch.
+ *
+ * The patterns are relative to the root of the repository. A path without a
+ * wildcard only matches the file of the root, and the recursive form does
+ * not match the root itself: both forms are therefore given for every
+ * pattern, so a protected file is excluded at any depth.
+ */
+const EXCLUDE_PATHS = PROTECTED_PATHS.flatMap((path) => [
+  `:(exclude,top)${path}`,
+  `:(exclude,top)**/${path}`,
+]);
 
 // ============================================================================
 // Git Status Tool
@@ -30,9 +96,16 @@ export class GitStatusTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitStatusSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitStatusSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const result = await this.shell.call(
-      { command: ['git', 'status', '--porcelain'], cwd: args.path, timeoutSeconds: this.spec.timeoutSeconds },
+      {
+        command: ['git', ...SAFE_GIT_CONFIG, 'status', '--porcelain'],
+        cwd: args.path,
+        timeoutSeconds: this.spec.timeoutSeconds,
+      },
       context
     );
     return { ...result, name: this.spec.name };
@@ -64,10 +137,26 @@ export class GitDiffTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitDiffSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
-    const cmd = ['git', 'diff'];
+  protected async execute(
+    args: z.infer<typeof GitDiffSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
+    // A protected file is never patched: its content would be sent to the
+    // model.
+    if (args.file && isSecretPath(args.file)) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error: `Refusing to show the diff of '${args.file}': the file may hold secrets.`,
+      };
+    }
+
+    const cmd = ['git', ...SAFE_GIT_CONFIG, 'diff', '--no-ext-diff', '--no-textconv'];
     if (args.staged) cmd.push('--staged');
-    if (args.file) cmd.push('--', args.file);
+    // The paths are relative to the root of the repository: the diff shows
+    // the file that is asked for, or the whole repository, and the protected
+    // files are excluded from it.
+    cmd.push('--', args.file ? `:(top)${args.file}` : ':(top)**', ...EXCLUDE_PATHS);
 
     const result = await this.shell.call(
       { command: cmd, cwd: args.path, timeoutSeconds: this.spec.timeoutSeconds },
@@ -103,9 +192,19 @@ export class GitLogTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitLogSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
-    const cmd = ['git', 'log'];
-    if (args.oneline) cmd.push('--oneline');
+  protected async execute(
+    args: z.infer<typeof GitLogSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
+    const cmd = ['git', ...SAFE_GIT_CONFIG, 'log'];
+    // The format is always given: the `format.pretty` of the repository can
+    // contain a `%G?` or a `%GG` placeholder, which runs the signature
+    // checker of the user.
+    if (args.oneline) {
+      cmd.push('--format=oneline', '--abbrev-commit');
+    } else {
+      cmd.push('--format=medium');
+    }
     cmd.push(`-n${args.maxCount}`);
     if (args.file) cmd.push('--', args.file);
 
@@ -143,7 +242,10 @@ export class GitCommitTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitCommitSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitCommitSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     if (args.addAll) {
       const addResult = await this.shell.call(
         { command: ['git', 'add', '-A'], cwd: args.path, timeoutSeconds: 10 },
@@ -197,7 +299,10 @@ export class GitPushTool extends BaseTool {
     this.shell = shell;
   }
 
-  protected async execute(args: z.infer<typeof GitPushSchema>, context: { workspaceRoot: string; abortSignal: AbortSignal }): Promise<ToolResult> {
+  protected async execute(
+    args: z.infer<typeof GitPushSchema>,
+    context: { workspaceRoot: string; abortSignal: AbortSignal }
+  ): Promise<ToolResult> {
     const cmd = ['git', 'push'];
     if (args.force) cmd.push('--force');
     if (args.setUpstream) cmd.push('--set-upstream');

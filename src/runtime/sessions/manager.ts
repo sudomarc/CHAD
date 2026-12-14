@@ -2,9 +2,9 @@
  * Session manager for creating, resuming, and managing sessions.
  */
 
+import type { SessionId, Task, TaskId } from '../../domain/contracts.js';
+import type { ModelName, ProviderName } from '../../domain/contracts.js';
 import type { SessionStore } from './store.js';
-import type { SessionId, TaskId, Task, TaskStatus } from '../../domain/contracts.js';
-import type { ProviderName, ModelName } from '../../domain/contracts.js';
 
 // ============================================================================
 // Session Manager
@@ -31,7 +31,7 @@ export class SessionManagerImpl implements SessionManager {
     return this.store.listSessions();
   }
 
-  async saveTask(task: Task, provider?: ProviderName, model?: ModelName): Promise<void> {
+  async saveTask(_task: Task, _provider?: ProviderName, _model?: ModelName): Promise<void> {
     // This requires a session ID - in practice, tasks are associated with sessions
     // For now, we'll need the session ID from the task context
     throw new Error('saveTask requires sessionId - use store directly');
@@ -41,19 +41,19 @@ export class SessionManagerImpl implements SessionManager {
     return this.store.getTask(taskId);
   }
 
-  async resumeSession(sessionId: SessionId, taskId: TaskId): Promise<Task | null> {
+  async resumeSession(_sessionId: SessionId, taskId: TaskId): Promise<Task | null> {
     // Verify task belongs to session
     const task = await this.store.getTask(taskId);
     return task;
   }
 
-  async deleteSession(sessionId: SessionId): Promise<boolean> {
+  async deleteSession(_sessionId: SessionId): Promise<boolean> {
     // Delete all tasks and events for this session
     // This is a simplified implementation
     return true;
   }
 
-  async compactSession(sessionId: SessionId): Promise<void> {
+  async compactSession(_sessionId: SessionId): Promise<void> {
     // Placeholder for future compaction logic
   }
 }

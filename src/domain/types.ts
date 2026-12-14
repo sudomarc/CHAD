@@ -49,8 +49,12 @@ export interface CancellationToken {
 export function createCancellationToken(): CancellationToken {
   const controller = new AbortController();
   return {
-    get aborted() { return controller.signal.aborted; },
-    get signal() { return controller.signal; },
+    get aborted() {
+      return controller.signal.aborted;
+    },
+    get signal() {
+      return controller.signal;
+    },
     throwIfAborted() {
       if (controller.signal.aborted) {
         throw new DOMException('Cancelled', 'AbortError');
@@ -66,9 +70,7 @@ export function withTimeout<T>(
 ): Promise<T> {
   return Promise.race([
     promise,
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(timeoutError), ms)
-    ),
+    new Promise<never>((_, reject) => setTimeout(() => reject(timeoutError), ms)),
   ]);
 }
 
@@ -89,11 +91,8 @@ export async function retry<T>(
       lastError = error instanceof Error ? error : new Error(String(error));
       if (attempt === options.maxAttempts) break;
       if (options.shouldRetry && !options.shouldRetry(lastError)) break;
-      const delay = Math.min(
-        options.baseDelayMs * 2 ** (attempt - 1),
-        options.maxDelayMs
-      );
-      await new Promise(resolve => setTimeout(resolve, delay));
+      const delay = Math.min(options.baseDelayMs * 2 ** (attempt - 1), options.maxDelayMs);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
   throw lastError ?? new Error('Retry attempts exhausted without an error.');

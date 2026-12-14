@@ -28,6 +28,48 @@ Normalize authentication, rate-limit, timeout, invalid-request, unavailable-mode
 ## Credentials
 Load secrets from environment variables or an OS credential store. Never store them in repository config, session history, telemetry, or logs. Configuration files may contain environment-variable references, not secret values.
 
+### Credential file of the user
+
+CHAD keeps the API keys in a file of the user's configuration directory,
+outside any repository:
+
+```
+~/.config/chad/credentials.json
+```
+
+`XDG_CONFIG_HOME` is honoured when it is set. The file is written with the
+mode `0600` and its directory with the mode `0700`: only the user can read
+the keys. The file has the shape:
+
+```json
+{
+  "openai": "sk-..."
+}
+```
+
+The variable of the environment has the priority over the saved key
+(`OPENAI_API_KEY` wins over the key saved for `openai`), so a key can be
+overridden for a single run. A key is never written to `chad.toml`, to a
+session history or to a log line, and it is never displayed again after it
+has been typed.
+
+The terminal interface asks for the key of a provider that has none when the
+provider is selected with `/provider`. The key is then written to the
+credential file and used by the next turns and by the next `chad run`.
+
+The save of a key is protected by a lock file, so two instances that write at
+the same time keep both keys. A file that cannot be parsed is reported
+without repeating its content: the message of the parser can contain the key
+that failed to parse. Repair or delete the file, then try again.
+
+A file that usually holds a secret (`.env`, a private key, a registry token)
+is never read by the tools: the read-only policy lets the model read the
+files of the workspace without a confirmation, and the content of such a file
+would end up in the context of the model. The read tool refuses them, the
+search tools skip them — the name and the canonical target of every file are
+checked, so an alias that points to a secret is skipped too — and they are
+excluded from the patches of `git diff`.
+
 ## Model selection
 Allow provider/model selection at session and task level. Routing by task type is a later capability and must remain transparent to the user.
 

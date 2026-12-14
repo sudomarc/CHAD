@@ -4,7 +4,12 @@
 
 export * from './contracts.js';
 export * from './registry.js';
-export { fetchProviderCatalog, CatalogError, SUPPORTED_CATALOG_PROVIDERS, type CatalogProviderName } from './catalog.js';
+export {
+  fetchProviderCatalog,
+  CatalogError,
+  SUPPORTED_CATALOG_PROVIDERS,
+  type CatalogProviderName,
+} from './catalog.js';
 export { AnthropicProvider } from './adapters/anthropic.js';
 export { OpenAIProvider } from './adapters/openai.js';
 export { GoogleProvider } from './adapters/google.js';

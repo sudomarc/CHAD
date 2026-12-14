@@ -16,6 +16,12 @@ dist/
 /target/
 **/target/
 
+# Node / TypeScript
+node_modules/
+/chad
+bun.lock
+*.tsbuildinfo
+
 # Local configuration and secrets
 .env
 .env.*

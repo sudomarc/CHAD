@@ -2,8 +2,8 @@
  * Sandbox policy and implementation (bwrap on Linux, sandbox-exec on macOS).
  */
 
+import { constants, accessSync, existsSync } from 'node:fs';
 import { platform } from 'node:process';
-import { existsSync, accessSync, constants } from 'node:fs';
 
 // ============================================================================
 // Sandbox Policy
@@ -72,7 +72,14 @@ export const STRICT_SANDBOX_POLICY: SandboxPolicy = {
   filesystem: {
     allowRead: [],
     allowWrite: [],
-    denyRead: ['/etc/shadow', '/etc/gshadow', '/etc/sudoers', '~/.ssh', '~/.aws', '~/.config/gcloud'],
+    denyRead: [
+      '/etc/shadow',
+      '/etc/gshadow',
+      '/etc/sudoers',
+      '~/.ssh',
+      '~/.aws',
+      '~/.config/gcloud',
+    ],
     denyWrite: ['/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '~/.ssh', '~/.aws'],
   },
   credentials: {
@@ -151,18 +158,38 @@ function buildBwrapCommand(
   cwd: string
 ): SandboxCommand {
   const bwrapArgs: string[] = [
-    '--ro-bind', '/usr', '/usr',
-    '--ro-bind', '/lib', '/lib',
-    '--ro-bind', '/lib64', '/lib64',
-    '--ro-bind', '/bin', '/bin',
-    '--ro-bind', '/sbin', '/sbin',
-    '--ro-bind', '/etc', '/etc',
-    '--bind', workspaceRoot, workspaceRoot,
-    '--bind', cwd, cwd,
-    '--proc', '/proc',
-    '--dev', '/dev',
-    '--tmpfs', '/tmp',
-    '--tmpfs', '/run',
+    '--ro-bind',
+    '/usr',
+    '/usr',
+    '--ro-bind',
+    '/lib',
+    '/lib',
+    '--ro-bind',
+    '/lib64',
+    '/lib64',
+    '--ro-bind',
+    '/bin',
+    '/bin',
+    '--ro-bind',
+    '/sbin',
+    '/sbin',
+    '--ro-bind',
+    '/etc',
+    '/etc',
+    '--bind',
+    workspaceRoot,
+    workspaceRoot,
+    '--bind',
+    cwd,
+    cwd,
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+    '--tmpfs',
+    '/tmp',
+    '--tmpfs',
+    '/run',
     '--unshare-net',
     '--unshare-ipc',
     '--unshare-pid',
@@ -203,7 +230,7 @@ function buildBwrapCommand(
 }
 
 function buildSandboxExecCommand(
-  policy: SandboxPolicy,
+  _policy: SandboxPolicy,
   workspaceRoot: string,
   command: string,
   args: readonly string[],
@@ -211,7 +238,7 @@ function buildSandboxExecCommand(
 ): SandboxCommand {
   // macOS sandbox-exec uses a profile file
   // For simplicity, we'll use a basic profile
-  const profile = `
+  const _profile = `
 (version 1)
 (deny default)
 (allow file-read* file-write* (subpath "${workspaceRoot}"))
@@ -219,7 +246,7 @@ function buildSandboxExecCommand(
 (allow network-outbound)
 `;
 
-  const profilePath = `${cwd}/.chad-sandbox-${Date.now()}.sb`;
+  const _profilePath = `${cwd}/.chad-sandbox-${Date.now()}.sb`;
   // In real implementation, write profile to file and use: sandbox-exec -f profilePath command args
   // For now, return original command with warning
   console.warn('macOS sandbox-exec not fully implemented, running without sandbox');

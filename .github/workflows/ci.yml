@@ -40,9 +40,10 @@ jobs:
 
       - name: Build and smoke-test standalone executable
         run: |
-          bun build --compile --outfile "$RUNNER_TEMP/chad" src/cli/index.ts
-          "$RUNNER_TEMP/chad" --version
-          "$RUNNER_TEMP/chad" --help >/dev/null
+          bun run build
+          ./chad --version
+          ./chad --help >/dev/null
+          ./chad provider list
 
   legacy-python-compatibility:
     name: Legacy Python compatibility tests (temporary)
@@ -70,3 +71,4 @@ jobs:
 
       - name: Type check legacy Python compatibility code
         run: mypy src tests
+

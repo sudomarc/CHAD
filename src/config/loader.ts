@@ -6,10 +6,10 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parse } from '@iarna/toml';
 import type { Config, TomlConfig } from '../domain/contracts.js';
-import { DEFAULT_CONFIG, validateConfig, mergeConfigs } from './schema.js';
+import { DEFAULT_CONFIG, mergeConfigs, validateConfig } from './schema.js';
 
 const CONFIG_FILENAME = 'chad.toml';
 
@@ -36,7 +36,17 @@ export interface ResolvedConfig {
 // File Discovery
 // ============================================================================
 
-async function findConfigFile(startDir: string): Promise<string | null> {
+/**
+ * Find the configuration file of a directory tree.
+ *
+ * The search walks up from the given directory, so a command started in a
+ * subdirectory finds the configuration of the project it belongs to.
+ *
+ * Only a missing file makes the search continue: an unreadable file is
+ * reported, so a write never lands in the configuration of a parent
+ * directory by accident.
+ */
+export async function findConfigFile(startDir: string): Promise<string | null> {
   let currentDir = resolve(startDir);
   const rootDir = resolve('/');
 
@@ -45,8 +55,13 @@ async function findConfigFile(startDir: string): Promise<string | null> {
     try {
       await readFile(configPath, 'utf-8');
       return configPath;
-    } catch {
-      // File doesn't exist, continue up
+    } catch (error) {
+      if (!isMissingFileError(error)) {
+        throw new Error(
+          `Could not read ${configPath}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      // The file does not exist: continue up.
     }
 
     if (currentDir === rootDir) break;
@@ -58,12 +73,21 @@ async function findConfigFile(startDir: string): Promise<string | null> {
   return null;
 }
 
+/** Whether an error means "the file does not exist". */
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
+  );
+}
+
 async function loadTomlFile(path: string): Promise<Record<string, unknown>> {
   const content = await readFile(path, 'utf-8');
   try {
     return parse(content) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(
+      `Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -138,14 +162,26 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Resol
 // Config Path Resolution (for saving)
 // ============================================================================
 
-export function resolveConfigPath(options: LoadConfigOptions = {}): string {
+/**
+ * Resolve the path of the configuration file to write.
+ *
+ * An explicit path always wins. Without one, the configuration of the
+ * project is used: the search walks up from the workspace root, so a
+ * command started in a subdirectory writes to the same file it reads.
+ */
+export async function resolveConfigPath(options: LoadConfigOptions = {}): Promise<string> {
   const workspaceRoot = resolve(options.workspaceRoot ?? process.cwd());
 
   if (options.configPath) {
     return resolve(options.configPath);
   }
 
-  // Find existing or use workspace root
+  const discovered = await findConfigFile(workspaceRoot);
+  if (discovered) {
+    return discovered;
+  }
+
+  // No configuration yet: create it in the workspace root.
   return resolve(workspaceRoot, CONFIG_FILENAME);
 }
 

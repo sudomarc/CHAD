@@ -2,8 +2,10 @@
  * Base tool implementation with workspace-boundary enforcement and Zod validation.
  */
 
+import { lstat, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
+import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 
 // ============================================================================
 // Tool Specification
@@ -36,16 +38,141 @@ export class WorkspaceEscapeError extends Error {
 // Path Resolution
 // ============================================================================
 
+/**
+ * Resolve a path inside the workspace.
+ *
+ * The containment check compares path components, not string prefixes: a
+ * prefix check would reject every descendant on Windows (`C:\repo\file` does
+ * not start with `C:\repo/`) and would accept a sibling directory that shares
+ * the prefix (`/repo-evil` against `/repo`).
+ */
 export function resolveWithin(workspace: string, ...parts: string[]): string {
   const root = resolve(workspace);
   const target = resolve(root, ...parts);
-  if (!target.startsWith(`${root}/`) && target !== root) {
+
+  if (!isInside(root, target)) {
     throw new WorkspaceEscapeError(target);
   }
+
   return target;
 }
 
-import { resolve } from 'node:path';
+/**
+ * Resolve a path inside the workspace and follow its symbolic links.
+ *
+ * The lexical check is not enough on its own: a symbolic link inside the
+ * workspace can point outside of it, and the tool would then read or write a
+ * file the user never opened. The target is therefore resolved with
+ * `realpath` and compared with the canonical workspace. A file that does not
+ * exist yet is checked through its parent directory, so a new file cannot be
+ * created outside of the workspace either.
+ */
+export async function resolveCanonicalWithin(
+  workspace: string,
+  ...parts: string[]
+): Promise<string> {
+  const target = resolveWithin(workspace, ...parts);
+  const root = await realpath(workspace);
+
+  let canonical: string;
+  try {
+    canonical = await realpath(target);
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+
+    // The target cannot be resolved: it is either a file that does not exist
+    // yet, or a symbolic link that points to nothing. A dangling link is not
+    // a new file: writing through it would create a file outside of the
+    // workspace.
+    if (await entryExists(target)) {
+      throw new WorkspaceEscapeError(target);
+    }
+
+    // The file does not exist yet: its parent directory decides where the
+    // file would be created.
+    const parent = await realpath(dirname(target));
+    if (!isInside(root, parent)) {
+      throw new WorkspaceEscapeError(target);
+    }
+    return target;
+  }
+
+  if (!isInside(root, canonical)) {
+    throw new WorkspaceEscapeError(target);
+  }
+
+  return canonical;
+}
+
+/**
+ * Whether a path names a file that holds a secret.
+ *
+ * The read-only policy lets the model read the files of the workspace without
+ * a confirmation. A file that usually holds a secret — an environment file, a
+ * private key, a registry token — must not reach the model context: it is
+ * refused instead of being read.
+ */
+export function isSecretPath(path: string): boolean {
+  const name = basename(path).toLowerCase();
+
+  if (name === '.env' || name.startsWith('.env.')) {
+    return true;
+  }
+  if (/\.(pem|key|p12|pfx|jks|keystore)$/.test(name)) {
+    return true;
+  }
+  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)) {
+    return true;
+  }
+  if (
+    ['.npmrc', '.pypirc', '.netrc', '.htpasswd', 'credentials.json', 'secrets.json'].includes(name)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Whether a path is the root itself or one of its descendants. */
+function isInside(root: string, candidate: string): boolean {
+  const relativePath = relative(root, candidate);
+
+  if (relativePath === '') {
+    return true;
+  }
+
+  return !(
+    relativePath === '..' ||
+    relativePath.startsWith(`..${sep}`) ||
+    isAbsolute(relativePath)
+  );
+}
+
+/** Whether an error means "the file does not exist". */
+function isMissingFileError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && (error as { code?: string }).code === 'ENOENT'
+  );
+}
+
+/**
+ * Whether the entry of a path exists, without following its symbolic link.
+ *
+ * A dangling symbolic link has an entry: it is not a file that can be
+ * created.
+ */
+async function entryExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
 
 // ============================================================================
 // Tool Protocol
@@ -55,6 +182,14 @@ export interface ToolContext {
   readonly workspaceRoot: string;
   readonly sessionId?: string;
   readonly abortSignal: AbortSignal;
+  /**
+   * Identifier of the model tool call being executed.
+   *
+   * Tools cannot know their own call id, so the runtime stamps every result
+   * with this value. Without it a tool result cannot be correlated with the
+   * call that produced it.
+   */
+  readonly toolCallId?: ToolCallId;
 }
 
 export interface Tool {
@@ -74,29 +209,36 @@ export abstract class BaseTool implements Tool {
   }
 
   async call(args: unknown, context: ToolContext): Promise<ToolResult> {
+    // The call id is supplied by the runtime: a tool only knows the id of the
+    // request that invoked it through its context.
+    const toolCallId = context.toolCallId ?? ('' as ToolCallId);
+
     // Validate arguments
     const parseResult = this.spec.inputSchema.safeParse(args);
     if (!parseResult.success) {
-      const errors = parseResult.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ');
+      const errors = parseResult.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join('; ');
       return {
-        toolCallId: '' as ToolCallId,
+        toolCallId,
         name: this.spec.name,
         error: `Validation failed: ${errors}`,
       };
     }
 
     try {
-      return await this.execute(parseResult.data, context);
+      const result = await this.execute(parseResult.data, context);
+      return { ...result, toolCallId };
     } catch (error) {
       if (error instanceof WorkspaceEscapeError) {
         return {
-          toolCallId: '' as ToolCallId,
+          toolCallId,
           name: this.spec.name,
           error: error.message,
         };
       }
       return {
-        toolCallId: '' as ToolCallId,
+        toolCallId,
         name: this.spec.name,
         error: `${this.spec.name} failed: ${error instanceof Error ? error.message : String(error)}`,
       };
@@ -139,7 +281,7 @@ export class ToolRegistry {
   }
 
   schemas(): readonly ToolSchema[] {
-    return Array.from(this.tools.values()).map(tool => ({
+    return Array.from(this.tools.values()).map((tool) => ({
       name: tool.spec.name,
       description: tool.spec.description,
       inputSchema: this.zodToJsonSchema(tool.spec.inputSchema),

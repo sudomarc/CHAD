@@ -1,9 +1,3 @@
-/**
- * Permission policy system for tool execution.
- */
-
-import type { Tool, ToolSpec } from '../tools/base.js';
-
 // ============================================================================
 // Permission Types
 // ============================================================================
@@ -33,13 +27,23 @@ export class DefaultDenyPolicy implements PermissionPolicy {
   }
 
   addRule(): void {}
-  removeRule(): boolean { return false; }
-  getRules(): readonly PermissionRule[] { return []; }
+  removeRule(): boolean {
+    return false;
+  }
+  getRules(): readonly PermissionRule[] {
+    return [];
+  }
 }
 
 export class ReadOnlyPolicy implements PermissionPolicy {
   private readonly readOnlyTools = new Set([
-    'read', 'list', 'glob', 'grep', 'git_status', 'git_diff', 'git_log',
+    'read',
+    'list',
+    'glob',
+    'grep',
+    'git_status',
+    'git_diff',
+    'git_log',
   ]);
 
   decide(tool: string): PermissionDecision {
@@ -47,8 +51,12 @@ export class ReadOnlyPolicy implements PermissionPolicy {
   }
 
   addRule(): void {}
-  removeRule(): boolean { return false; }
-  getRules(): readonly PermissionRule[] { return []; }
+  removeRule(): boolean {
+    return false;
+  }
+  getRules(): readonly PermissionRule[] {
+    return [];
+  }
 }
 
 export class ConfiguredPermissionPolicy implements PermissionPolicy {
@@ -79,7 +87,7 @@ export class ConfiguredPermissionPolicy implements PermissionPolicy {
   }
 
   removeRule(tool: string): boolean {
-    const index = this.rules.findIndex(r => r.tool === tool);
+    const index = this.rules.findIndex((r) => r.tool === tool);
     if (index >= 0) {
       this.rules.splice(index, 1);
       return true;
@@ -94,13 +102,16 @@ export class ConfiguredPermissionPolicy implements PermissionPolicy {
   private matchTool(pattern: string, tool: string): boolean {
     if (pattern === tool) return true;
     if (pattern.includes('*')) {
-      const regex = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
+      const regex = new RegExp(`^${pattern.replace(/\*/g, '.*')}$`);
       return regex.test(tool);
     }
     return false;
   }
 
-  private matchPatterns(patterns: Readonly<Record<string, string>>, args: Readonly<Record<string, unknown>>): boolean {
+  private matchPatterns(
+    patterns: Readonly<Record<string, string>>,
+    args: Readonly<Record<string, unknown>>
+  ): boolean {
     for (const [key, pattern] of Object.entries(patterns)) {
       const value = args[key];
       if (value === undefined) return false;

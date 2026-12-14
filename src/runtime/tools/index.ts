@@ -12,9 +12,17 @@ export * from './git.js';
 // ============================================================================
 
 import { ToolRegistry } from './base.js';
-import { ReadTool, WriteTool, EditTool, MultiEditTool, ListTool, GlobTool, GrepTool } from './filesystem.js';
-import { ShellTool, DEFAULT_SANDBOX_POLICY, type SandboxPolicy } from './shell.js';
-import { GitStatusTool, GitDiffTool, GitLogTool, GitCommitTool, GitPushTool } from './git.js';
+import {
+  EditTool,
+  GlobTool,
+  GrepTool,
+  ListTool,
+  MultiEditTool,
+  ReadTool,
+  WriteTool,
+} from './filesystem.js';
+import { GitCommitTool, GitDiffTool, GitLogTool, GitPushTool, GitStatusTool } from './git.js';
+import { DEFAULT_SANDBOX_POLICY, type SandboxPolicy, ShellTool } from './shell.js';
 
 export function createDefaultToolRegistry(
   _workspaceRoot: string,

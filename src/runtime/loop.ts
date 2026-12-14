@@ -3,30 +3,64 @@
  */
 
 import type {
-  Task,
-  TaskId,
-  TaskStatus,
-  TaskReport,
+  ActionPerformed,
   LoopLimits,
   LoopOutcome,
-  ActionPerformed,
   Message,
-  ToolCall,
-  ToolResult,
-  Role,
-  ProviderName,
   ModelName,
+  Task,
+  TaskReport,
+  ToolCall,
+  ToolCallId,
+  ToolResult,
 } from '../domain/contracts.js';
-import type { Provider, ToolSchema, ModelResponse } from '../gateway/contracts.js';
-import type { Tool, ToolRegistry } from './tools/base.js';
-import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
-import type { RuntimeEvent, EventEmitter } from '../domain/events.js';
+import { newMessageId } from '../domain/contracts.js';
+import type {
+  EventEmitter,
+  EventSink,
+  RuntimeEvent,
+  RuntimeEventMap,
+  RuntimeEventType,
+} from '../domain/events.js';
 import { EventBus } from '../domain/events.js';
-import { newMessageId, newToolCallId, DEFAULT_LOOP_LIMITS } from '../domain/contracts.js';
+import { parseJsonObjectStrict } from '../gateway/adapters/json.js';
+import type { ModelResponse, Provider, StreamChunk } from '../gateway/contracts.js';
+import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
+import type { ToolRegistry } from './tools/base.js';
 
 // ============================================================================
 // Agent Loop Types
 // ============================================================================
+
+export type PermissionResolution = 'allow' | 'deny';
+
+/** A tool call that requires an interactive decision from the user. */
+export interface PermissionRequest {
+  readonly tool: string;
+  readonly toolCallId: ToolCallId;
+  readonly arguments: Readonly<Record<string, unknown>>;
+  readonly risk: 'read' | 'write' | 'execute' | 'dangerous';
+}
+
+/** Resolves an `ask` permission decision. */
+export type PermissionResolver = (request: PermissionRequest) => Promise<PermissionResolution>;
+
+/** Tool call accumulated from streamed chunks. */
+interface PendingToolCall {
+  id: ToolCallId;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawArguments: string;
+  /** Set when the provider reported that the call cannot be executed. */
+  error?: string;
+}
+
+/**
+ * Maximum number of tool output characters carried by a `tool_completed`
+ * event. The full output stays in the task history; the event only carries a
+ * bounded preview so clients cannot be flooded by a large command result.
+ */
+const MAX_EVENT_OUTPUT_CHARS = 4000;
 
 export interface AgentLoopOptions {
   readonly task: Task;
@@ -36,7 +70,13 @@ export interface AgentLoopOptions {
   readonly policy: PermissionPolicy;
   readonly sandboxPolicy: SandboxPolicy;
   readonly limits: LoopLimits;
-  readonly onEvent?: EventEmitter;
+  readonly onEvent?: EventSink;
+  /** Called when the policy asks for confirmation. Without it, `ask` is denied. */
+  readonly permissionResolver?: PermissionResolver;
+  /** Use the provider streaming API when it is available. */
+  readonly streaming?: boolean;
+  /** Root directory tools are bound to. Defaults to the current directory. */
+  readonly workspaceRoot?: string;
 }
 
 // ============================================================================
@@ -75,7 +115,7 @@ export class AgentLoop implements EventEmitter {
     // Forward events to external listener
     if (options.onEvent) {
       this.eventBus.on(async (event) => {
-        await options.onEvent!.emit(event);
+        await options.onEvent?.emit(event);
       });
     }
   }
@@ -101,7 +141,15 @@ export class AgentLoop implements EventEmitter {
     this.abortController.abort();
   }
 
-  getState(): { task: Task; cancelled: boolean; startTime: number; iterations: number; requests: number; toolCalls: number; actions: ActionPerformed[] } {
+  getState(): {
+    task: Task;
+    cancelled: boolean;
+    startTime: number;
+    iterations: number;
+    requests: number;
+    toolCalls: number;
+    actions: ActionPerformed[];
+  } {
     return {
       task: this.task,
       cancelled: this.cancelled,
@@ -119,22 +167,34 @@ export class AgentLoop implements EventEmitter {
 
   async run(): Promise<TaskReport> {
     if (this.task.isTerminal()) {
-      return this.createReport('failed', 'Task is already terminal');
+      return this.finish('failed', 'Task is already terminal');
     }
 
     this.startTime = Date.now();
 
     // Initialize task
     this.task.transition('running');
-    await this.emitEvent('user_message_accepted', { task: this.task.description, taskId: this.task.id });
+    await this.emitEvent('user_message_accepted', {
+      task: this.task.description,
+      taskId: this.task.id,
+    });
 
-    // Add system message
+    // Seed the conversation. The system prompt comes first, then the user
+    // turn: providers require the first non-system message to come from the
+    // user. Any prior conversation supplied by the caller is kept between
+    // the system prompt and the new user turn.
     const systemMessage: Message = {
       id: newMessageId(),
       role: 'system',
       content: this.buildSystemPrompt(this.task),
     };
-    this.task.messages.push(systemMessage);
+    const userMessage: Message = {
+      id: newMessageId(),
+      role: 'user',
+      content: this.task.description,
+    };
+    this.task.messages.unshift(systemMessage);
+    this.task.messages.push(userMessage);
 
     // Main loop
     while (true) {
@@ -143,10 +203,10 @@ export class AgentLoop implements EventEmitter {
       if (limitError) {
         if (this.cancelled) {
           this.task.transition('cancelled');
-          return this.createReport('cancelled', 'Cancelled');
+          return this.finish('cancelled', 'Cancelled');
         }
         this.task.transition('failed');
-        return this.createReport('stopped', limitError);
+        return this.finish('stopped', limitError);
       }
 
       this.iterations++;
@@ -166,20 +226,26 @@ export class AgentLoop implements EventEmitter {
 
       let response: ModelResponse;
       try {
-        response = await this.provider.request(this.model, messages, this.registry.schemas());
+        response = await this.requestModel(messages);
       } catch (error) {
         await this.emitEvent('model_response_received', {
           request: this.requests,
+          toolCalls: 0,
+          contentLength: 0,
           error: error instanceof Error ? error.message : String(error),
         });
         this.task.transition('failed');
-        return this.createReport('failed', `Provider error: ${error instanceof Error ? error.message : String(error)}`);
+        return this.finish(
+          'failed',
+          `Provider error: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
 
       await this.emitEvent('model_response_received', {
         request: this.requests,
         toolCalls: response.toolCalls.length,
         contentLength: response.content.length,
+        content: response.content,
         usage: response.usage,
       });
 
@@ -198,8 +264,31 @@ export class AgentLoop implements EventEmitter {
           content: response.content,
         };
         this.task.messages.push(assistantMessage);
+
+        if (this.cancelled) {
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
         this.task.transition('completed');
-        return this.createReport('completed');
+        return this.finish('completed');
+      }
+
+      // Keep the assistant turn (with its tool calls) in the history: providers
+      // expect the tool call to precede its tool result.
+      this.task.messages.push({
+        id: newMessageId(),
+        role: 'assistant',
+        content: response.content,
+        toolCalls: response.toolCalls,
+      });
+
+      // The user can cancel while the response is streaming: no tool of a
+      // cancelled turn may start.
+      if (this.cancelled) {
+        await this.recordUnansweredCalls(response.toolCalls, 'Cancelled');
+        this.task.transition('cancelled');
+        return this.finish('cancelled', 'Cancelled');
       }
 
       // ACT: Execute tool calls
@@ -207,11 +296,25 @@ export class AgentLoop implements EventEmitter {
         this.task.transition('running');
       }
 
-      for (const toolCall of response.toolCalls) {
+      for (const [callIndex, toolCall] of response.toolCalls.entries()) {
+        // The cancellation can happen between two calls of the same batch.
+        if (this.cancelled) {
+          await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), 'Cancelled');
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
         this.toolCalls++;
         if (this.toolCalls > this.limits.maxToolCalls) {
+          // Every announced call needs a result, otherwise the provider
+          // rejects the history: a tool call without a matching tool result
+          // is an invalid request.
+          await this.recordUnansweredCalls(
+            response.toolCalls.slice(callIndex),
+            'Tool call limit exhausted'
+          );
           this.task.transition('failed');
-          return this.createReport('stopped', 'Tool call limit exhausted');
+          return this.finish('stopped', 'Tool call limit exhausted');
         }
 
         await this.emitEvent('tool_requested', {
@@ -219,6 +322,29 @@ export class AgentLoop implements EventEmitter {
           toolCallId: toolCall.id,
           arguments: toolCall.arguments,
         });
+
+        if (toolCall.error) {
+          // The call cannot be executed: report the error as its result.
+          this.task.results.push({
+            toolCallId: toolCall.id,
+            name: toolCall.name,
+            error: toolCall.error,
+          });
+          this.task.messages.push({
+            id: newMessageId(),
+            role: 'tool',
+            content: toolCall.error,
+            toolCallId: toolCall.id,
+          });
+          await this.emitEvent('tool_completed', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            ok: false,
+            error: toolCall.error,
+            durationMs: 0,
+          });
+          continue;
+        }
 
         const tool = this.registry.get(toolCall.name);
         if (!tool) {
@@ -239,23 +365,101 @@ export class AgentLoop implements EventEmitter {
 
         // Check permissions
         const decision = this.policy.decide(toolCall.name, toolCall.arguments);
+        let permitted = decision === 'allow';
+
+        if (decision === 'ask') {
+          const request: PermissionRequest = {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            arguments: toolCall.arguments,
+            risk: tool.spec.risk,
+          };
+
+          await this.emitEvent('permission_required', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            arguments: toolCall.arguments,
+            risk: tool.spec.risk,
+            decision: 'ask',
+          });
+
+          if (!this.options.permissionResolver) {
+            // No interactive surface available: fail closed.
+            await this.recordUnansweredCalls(
+              response.toolCalls.slice(callIndex),
+              'Permission required, but no interactive resolver is available'
+            );
+            this.task.transition('waiting_for_permission');
+            return this.finish(
+              'waiting_for_permission',
+              'Permission required, but no interactive resolver is available'
+            );
+          }
+
+          let resolution: PermissionResolution;
+          try {
+            resolution = await this.options.permissionResolver(request);
+          } catch (error) {
+            // The resolver failed: the calls of the batch are recorded as
+            // unanswered, so the history stays valid and the run ends with a
+            // report instead of an exception.
+            const reason = `Permission request failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`;
+            await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), reason);
+            this.task.transition('failed');
+            return this.finish('failed', reason);
+          }
+          permitted = resolution === 'allow';
+
+          if (!permitted) {
+            const denied: ToolResult = {
+              toolCallId: toolCall.id,
+              name: toolCall.name,
+              error: 'Permission denied by user',
+            };
+            this.task.results.push(denied);
+            this.task.messages.push({
+              id: newMessageId(),
+              role: 'tool',
+              content: 'Permission denied by user',
+              toolCallId: toolCall.id,
+            });
+            await this.emitEvent('tool_completed', {
+              tool: toolCall.name,
+              toolCallId: toolCall.id,
+              ok: false,
+              error: 'Permission denied by user',
+              durationMs: 0,
+            });
+            continue;
+          }
+        }
+
         if (decision === 'deny') {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
             arguments: toolCall.arguments,
             risk: tool.spec.risk,
+            decision: 'deny',
           });
+          // The call is refused: record a result so the history stays valid.
+          await this.recordUnansweredCalls(
+            response.toolCalls.slice(callIndex),
+            'Permission denied by policy'
+          );
           this.task.transition('waiting_for_permission');
-          return this.createReport('waiting_for_permission');
+          return this.finish('waiting_for_permission', 'Permission denied by policy');
         }
 
         // Execute tool
         const startTime = Date.now();
         const context = {
-          workspaceRoot: '', // TODO: get actual workspace root from config
-          sessionId: '',
+          workspaceRoot: this.options.workspaceRoot ?? process.cwd(),
+          sessionId: this.task.id,
           abortSignal: this.abortController.signal,
+          toolCallId: toolCall.id,
         };
 
         const result = await tool.call(toolCall.arguments, context);
@@ -264,7 +468,7 @@ export class AgentLoop implements EventEmitter {
         // Bound output
         let output = result.output ?? '';
         if (output.length > this.limits.maxOutputBytes) {
-          output = output.slice(0, this.limits.maxOutputBytes) + '\n...[output truncated]';
+          output = `${output.slice(0, this.limits.maxOutputBytes)}\n...[output truncated]`;
         }
 
         const finalResult: ToolResult = {
@@ -287,6 +491,10 @@ export class AgentLoop implements EventEmitter {
           toolCallId: toolCall.id,
           ok,
           error: result.error,
+          output:
+            output.length > MAX_EVENT_OUTPUT_CHARS
+              ? output.slice(0, MAX_EVENT_OUTPUT_CHARS)
+              : output,
           outputLength: output.length,
           durationMs,
         });
@@ -316,6 +524,174 @@ export class AgentLoop implements EventEmitter {
   // Helpers
   // ============================================================================
 
+  /**
+   * Request the model, using the provider streaming API when enabled and
+   * available. Streamed content is forwarded as `model_stream_chunk` events
+   * so clients (TUI, CLI) can render tokens as they arrive.
+   */
+  private async requestModel(messages: readonly Message[]): Promise<ModelResponse> {
+    const tools = this.registry.schemas();
+    const streamRequest = this.provider.streamRequest;
+
+    if (!this.options.streaming || typeof streamRequest !== 'function') {
+      return this.provider.request(this.model, messages, tools);
+    }
+
+    let content = '';
+    let usage: { inputTokens: number; outputTokens: number } | undefined;
+    const pending = new Map<string, PendingToolCall>();
+
+    // The provider stream is consumed through an explicit iterator so a
+    // stalled provider can be abandoned when the task is cancelled.
+    const iterator = streamRequest
+      .call(this.provider, this.model, messages, tools)
+      [Symbol.asyncIterator]();
+
+    while (true) {
+      const next = await this.nextChunk(iterator);
+      if (!next) {
+        break;
+      }
+      const chunk = next;
+
+      switch (chunk.type) {
+        case 'content':
+          content += chunk.text;
+          await this.emitEvent('model_stream_chunk', { text: chunk.text });
+          break;
+        case 'tool_call': {
+          const existing = pending.get(chunk.toolCall.id);
+          pending.set(chunk.toolCall.id, {
+            id: chunk.toolCall.id,
+            name: chunk.toolCall.name || existing?.name || '',
+            arguments: { ...existing?.arguments, ...chunk.toolCall.arguments },
+            rawArguments: existing?.rawArguments ?? '',
+            // The provider can report that the call cannot be executed, for
+            // example when its arguments are not valid JSON. The error is
+            // kept: the call must not run with empty arguments.
+            error: chunk.toolCall.error ?? existing?.error,
+          });
+          break;
+        }
+        case 'tool_call_delta': {
+          const key = chunk.toolCallId || 'pending';
+          const existing = pending.get(key) ?? {
+            id: chunk.toolCallId,
+            name: '',
+            arguments: {},
+            rawArguments: '',
+          };
+          existing.name = chunk.partial.name ?? existing.name;
+          if (chunk.partial.arguments) {
+            existing.arguments = { ...existing.arguments, ...chunk.partial.arguments };
+          }
+          if (chunk.argumentsDelta) {
+            existing.rawArguments += chunk.argumentsDelta;
+          }
+          pending.set(key, existing);
+          break;
+        }
+        case 'usage':
+          usage = chunk.usage;
+          break;
+        case 'error':
+          throw chunk.error;
+      }
+    }
+
+    const toolCalls = Array.from(pending.values()).map((call) => {
+      if (call.error) {
+        // The provider reported that the call cannot be executed: it is
+        // refused instead of being run with empty arguments.
+        return {
+          id: call.id,
+          name: call.name,
+          arguments: {},
+          error: call.error,
+        };
+      }
+
+      if (!call.rawArguments) {
+        return { id: call.id, name: call.name, arguments: call.arguments };
+      }
+
+      const parsed = parseJsonObjectStrict(call.rawArguments);
+      if (!parsed) {
+        // The streamed arguments are not valid JSON: the call is refused
+        // instead of being executed with empty arguments.
+        return {
+          id: call.id,
+          name: call.name,
+          arguments: {},
+          error: `Invalid tool arguments for '${call.name}': the streamed arguments are not valid JSON`,
+        };
+      }
+
+      return {
+        id: call.id,
+        name: call.name,
+        arguments:
+          Object.keys(parsed).length > 0 ? { ...call.arguments, ...parsed } : call.arguments,
+      };
+    });
+
+    return {
+      content,
+      toolCalls,
+      usage,
+      stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
+      model: this.model,
+    };
+  }
+
+  /**
+   * Read the next chunk of the provider stream.
+   *
+   * The read is raced against the cancellation signal: a provider that sends
+   * its headers and then stalls must not keep the task running. An error of
+   * the provider is reported, never swallowed.
+   */
+  private async nextChunk(iterator: AsyncIterator<StreamChunk>): Promise<StreamChunk | undefined> {
+    if (this.cancelled) {
+      return undefined;
+    }
+
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<undefined>((resolve) => {
+      onAbort = () => resolve(undefined);
+      if (this.abortController.signal.aborted) {
+        onAbort();
+        return;
+      }
+      this.abortController.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    // The rejection is handled here, so a stream that fails after the task
+    // was cancelled does not become an unhandled rejection.
+    const nextPromise = iterator.next().then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error })
+    );
+
+    try {
+      const outcome = await Promise.race([nextPromise, abortPromise]);
+      if (!outcome) {
+        return undefined;
+      }
+      if ('error' in outcome) {
+        throw outcome.error;
+      }
+      if (outcome.result.done) {
+        return undefined;
+      }
+      return outcome.result.value;
+    } finally {
+      if (onAbort) {
+        this.abortController.signal.removeEventListener('abort', onAbort);
+      }
+    }
+  }
+
   private checkLimits(): string | null {
     if (this.cancelled) return 'cancelled';
 
@@ -340,6 +716,67 @@ export class AgentLoop implements EventEmitter {
 Task: ${task.description}`;
   }
 
+  /**
+   * Record a result for calls that were announced but never executed.
+   *
+   * Providers require every tool call to be followed by a matching result.
+   * When a batch stops early — a limit, a refusal or a missing resolver —
+   * the remaining calls are recorded as refused so the history stays valid.
+   */
+  private async recordUnansweredCalls(calls: readonly ToolCall[], reason: string): Promise<void> {
+    for (const call of calls) {
+      this.task.results.push({
+        toolCallId: call.id,
+        name: call.name,
+        error: reason,
+      });
+      this.task.messages.push({
+        id: newMessageId(),
+        role: 'tool',
+        content: reason,
+        toolCallId: call.id,
+      });
+      await this.emitEvent('tool_completed', {
+        tool: call.name,
+        toolCallId: call.id,
+        ok: false,
+        error: reason,
+        durationMs: 0,
+      });
+    }
+  }
+
+  /**
+   * End the run and publish the terminal event.
+   *
+   * Every run ends with exactly one terminal event, so a client can rely on
+   * it instead of inspecting the returned report.
+   */
+  private async finish(outcome: LoopOutcome, error?: string): Promise<TaskReport> {
+    const report = this.createReport(outcome, error);
+
+    switch (outcome) {
+      case 'completed':
+        await this.emitEvent('task_finished', { report });
+        break;
+      case 'cancelled':
+        await this.emitEvent('task_cancelled', {
+          taskId: this.task.id,
+          reason: error ?? 'Cancelled',
+        });
+        break;
+      default:
+        await this.emitEvent('task_failed', {
+          taskId: this.task.id,
+          error: error ?? outcome,
+          status: this.task.status,
+        });
+        break;
+    }
+
+    return report;
+  }
+
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {
     const elapsed = (Date.now() - this.startTime) / 1000;
     return {
@@ -359,12 +796,15 @@ Task: ${task.description}`;
     };
   }
 
-  private async emitEvent(type: RuntimeEvent['type'], payload: unknown): Promise<void> {
+  private async emitEvent<T extends RuntimeEventType>(
+    type: T,
+    payload: RuntimeEventMap[T]
+  ): Promise<void> {
     await this.emit({
       type,
       timestamp: new Date(),
       payload,
-    });
+    } as RuntimeEvent);
   }
 }
 

@@ -2,25 +2,26 @@
  * SQLite session store (compatible with Python version schema).
  */
 
-import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { Task } from '../../domain/contracts.js';
 import type {
+  Message,
+  MessageId,
+  ModelName,
+  ProviderName,
+  Role,
   SessionId,
   TaskId,
   TaskStatus,
-  Message,
-  ToolResult,
+  ToolCall,
   ToolCallId,
-  MessageId,
-  Role,
-  ProviderName,
-  ModelName,
+  ToolResult,
 } from '../../domain/contracts.js';
 import type { RuntimeEvent } from '../../domain/events.js';
+import { type SqliteDatabase, openSqliteDatabase } from './sqlite.js';
 
-const ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
+const _ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
 
 // ============================================================================
 // Database Schema (Compatible with Python version)
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS messages (
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   tool_call_id TEXT,
+  tool_calls TEXT,
   message_id TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (task_id) REFERENCES tasks(id)
@@ -99,46 +101,184 @@ function generateId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
 }
 
+/**
+ * Read the tool calls stored alongside a message.
+ *
+ * A malformed or missing value yields no tool calls instead of throwing: a
+ * damaged row must not make the whole session unreadable.
+ */
+function parseStoredToolCalls(value: string | null): ToolCall[] {
+  if (!value) return [];
+
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+
+    return parsed.filter(
+      (call): call is ToolCall =>
+        typeof call === 'object' &&
+        call !== null &&
+        typeof (call as ToolCall).id === 'string' &&
+        typeof (call as ToolCall).name === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
 // ============================================================================
 // Session Store Class
 // ============================================================================
 
 export class SessionStore {
-  private db: Database.Database;
+  private db: SqliteDatabase;
 
   constructor(dbPath: string) {
     const resolvedPath = resolve(dbPath);
     mkdirSync(dirname(resolvedPath), { recursive: true });
-    this.db = new Database(resolvedPath);
+    this.db = openSqliteDatabase(resolvedPath);
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * Bring an existing database up to the current schema.
+   *
+   * `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table,
+   * so databases created by an earlier version are migrated here.
+   */
+  private migrate(): void {
+    const columns = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{
+      name: string;
+    }>;
+
+    if (!columns.some((column) => column.name === 'tool_calls')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN tool_calls TEXT');
+    }
   }
 
   // Sessions
   createSession(): SessionId {
     const sessionId = generateId('sess') as SessionId;
     const now = nowIso();
-    this.db.prepare('INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)')
+    this.db
+      .prepare('INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)')
       .run(sessionId, now, now);
     return sessionId;
   }
 
   listSessions(): Array<{ id: SessionId; createdAt: Date; updatedAt: Date }> {
-    const rows = this.db.prepare('SELECT id, created_at, updated_at FROM sessions ORDER BY updated_at DESC').all() as Array<{
+    const rows = this.db
+      .prepare('SELECT id, created_at, updated_at FROM sessions ORDER BY updated_at DESC')
+      .all() as Array<{
       id: string;
       created_at: string;
       updated_at: string;
     }>;
-    return rows.map(r => ({
+    return rows.map((r) => ({
       id: r.id as SessionId,
       createdAt: parseIso(r.created_at),
       updatedAt: parseIso(r.updated_at),
     }));
   }
 
+  /** Fetch a single session, or `null` when it does not exist. */
+  getSession(sessionId: SessionId): { id: SessionId; createdAt: Date; updatedAt: Date } | null {
+    const row = this.db
+      .prepare('SELECT id, created_at, updated_at FROM sessions WHERE id = ?')
+      .get(sessionId) as { id: string; created_at: string; updated_at: string } | undefined;
+
+    if (!row) return null;
+
+    return {
+      id: row.id as SessionId,
+      createdAt: parseIso(row.created_at),
+      updatedAt: parseIso(row.updated_at),
+    };
+  }
+
+  /** List the tasks of a session, oldest first. */
+  listTasks(sessionId: SessionId): Array<{
+    id: TaskId;
+    description: string;
+    status: TaskStatus;
+    provider?: string;
+    model?: string;
+    createdAt: Date;
+    updatedAt: Date;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, description, status, provider, model, created_at, updated_at
+         FROM tasks WHERE session_id = ? ORDER BY created_at ASC`
+      )
+      .all(sessionId) as Array<{
+      id: string;
+      description: string;
+      status: string;
+      provider: string | null;
+      model: string | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((row) => ({
+      id: row.id as TaskId,
+      description: row.description,
+      status: row.status as TaskStatus,
+      provider: row.provider ?? undefined,
+      model: row.model ?? undefined,
+      createdAt: parseIso(row.created_at),
+      updatedAt: parseIso(row.updated_at),
+    }));
+  }
+
+  /** The most recently updated task of a session, rebuilt from the store. */
+  getLatestTask(sessionId: SessionId): Task | null {
+    const row = this.db
+      .prepare(
+        'SELECT id FROM tasks WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC LIMIT 1'
+      )
+      .get(sessionId) as { id: string } | undefined;
+
+    if (!row) return null;
+    return this.getTask(row.id as TaskId);
+  }
+
+  /**
+   * Delete a session and everything recorded under it.
+   *
+   * The deletions run in one transaction so a session is never left with
+   * orphaned tasks or messages.
+   */
+  deleteSession(sessionId: SessionId): boolean {
+    const remove = this.db.transaction(() => {
+      const taskIds = (
+        this.db.prepare('SELECT id FROM tasks WHERE session_id = ?').all(sessionId) as Array<{
+          id: string;
+        }>
+      ).map((row) => row.id);
+
+      for (const taskId of taskIds) {
+        this.db.prepare('DELETE FROM tool_results WHERE task_id = ?').run(taskId);
+        this.db.prepare('DELETE FROM events WHERE task_id = ?').run(taskId);
+        this.db.prepare('DELETE FROM messages WHERE task_id = ?').run(taskId);
+      }
+
+      this.db.prepare('DELETE FROM tasks WHERE session_id = ?').run(sessionId);
+      const result = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+
+      return result.changes > 0;
+    });
+
+    return remove();
+  }
+
   // Tasks
   saveTask(task: Task, sessionId: SessionId, provider?: string, model?: string): void {
     const now = nowIso();
-    this.db.prepare(`
+    this.db
+      .prepare(`
       INSERT INTO tasks (id, session_id, description, status, provider, model, error, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -149,22 +289,33 @@ export class SessionStore {
         model=excluded.model,
         error=excluded.error,
         updated_at=excluded.updated_at
-    `).run(
-      task.id,
-      sessionId,
-      task.description,
-      task.status,
-      provider ?? null,
-      model ?? null,
-      task.error ?? null,
-      task.createdAt.toISOString(),
-      now,
-    );
+    `)
+      .run(
+        task.id,
+        sessionId,
+        task.description,
+        task.status,
+        provider ?? null,
+        model ?? null,
+        task.error ?? null,
+        task.createdAt.toISOString(),
+        now
+      );
   }
 
   getTask(taskId: TaskId): Task | null {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as
-      | { id: string; session_id: string; description: string; status: string; provider: string | null; model: string | null; error: string | null; created_at: string; updated_at: string }
+      | {
+          id: string;
+          session_id: string;
+          description: string;
+          status: string;
+          provider: string | null;
+          model: string | null;
+          error: string | null;
+          created_at: string;
+          updated_at: string;
+        }
       | undefined;
 
     if (!row) return null;
@@ -184,12 +335,15 @@ export class SessionStore {
 
   // Events
   appendEvent(taskId: TaskId, event: RuntimeEvent): void {
-    this.db.prepare('INSERT INTO events (task_id, type, timestamp, payload) VALUES (?, ?, ?, ?)')
+    this.db
+      .prepare('INSERT INTO events (task_id, type, timestamp, payload) VALUES (?, ?, ?, ?)')
       .run(taskId, event.type, event.timestamp.toISOString(), JSON.stringify(event.payload));
   }
 
   getEvents(taskId: TaskId): RuntimeEvent[] {
-    const rows = this.db.prepare('SELECT * FROM events WHERE task_id = ? ORDER BY id ASC').all(taskId) as Array<{
+    const rows = this.db
+      .prepare('SELECT * FROM events WHERE task_id = ? ORDER BY id ASC')
+      .all(taskId) as Array<{
       id: number;
       task_id: string;
       type: string;
@@ -197,7 +351,7 @@ export class SessionStore {
       payload: string;
     }>;
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       type: row.type as RuntimeEvent['type'],
       timestamp: parseIso(row.timestamp),
       payload: JSON.parse(row.payload),
@@ -206,56 +360,68 @@ export class SessionStore {
 
   // Messages
   saveMessage(taskId: TaskId, message: Message): void {
-    this.db.prepare(`
-      INSERT INTO messages (task_id, role, content, tool_call_id, message_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      taskId,
-      message.role,
-      message.content,
-      message.toolCallId ?? null,
-      message.id,
-      nowIso(),
-    );
+    this.db
+      .prepare(`
+      INSERT INTO messages (task_id, role, content, tool_call_id, tool_calls, message_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `)
+      .run(
+        taskId,
+        message.role,
+        message.content,
+        message.toolCallId ?? null,
+        message.toolCalls && message.toolCalls.length > 0
+          ? JSON.stringify(message.toolCalls)
+          : null,
+        message.id,
+        nowIso()
+      );
   }
 
   private loadMessages(taskId: TaskId): Message[] {
-    const rows = this.db.prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY id ASC').all(taskId) as Array<{
+    const rows = this.db
+      .prepare('SELECT * FROM messages WHERE task_id = ? ORDER BY id ASC')
+      .all(taskId) as Array<{
       id: number;
       task_id: string;
       role: string;
       content: string;
       tool_call_id: string | null;
+      tool_calls: string | null;
       message_id: string;
       created_at: string;
     }>;
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       id: row.message_id as MessageId,
       role: row.role as Role,
       content: row.content,
-      toolCalls: [],
+      toolCalls: parseStoredToolCalls(row.tool_calls),
       toolCallId: row.tool_call_id as ToolCallId | undefined,
     }));
   }
 
   // Tool Results
   saveToolResult(taskId: TaskId, result: ToolResult): void {
-    this.db.prepare(`
+    this.db
+      .prepare(`
       INSERT INTO tool_results (task_id, tool_call_id, name, output, error, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      taskId,
-      result.toolCallId,
-      result.name,
-      result.output ?? null,
-      result.error ?? null,
-      nowIso(),
-    );
+    `)
+      .run(
+        taskId,
+        result.toolCallId,
+        result.name,
+        result.output ?? null,
+        result.error ?? null,
+        nowIso()
+      );
   }
 
   private loadResults(taskId: TaskId): ToolResult[] {
-    const rows = this.db.prepare('SELECT * FROM tool_results WHERE task_id = ? ORDER BY id ASC').all(taskId) as Array<{
+    const rows = this.db
+      .prepare('SELECT * FROM tool_results WHERE task_id = ? ORDER BY id ASC')
+      .all(taskId) as Array<{
       id: number;
       task_id: string;
       tool_call_id: string;
@@ -265,7 +431,7 @@ export class SessionStore {
       created_at: string;
     }>;
 
-    return rows.map(row => ({
+    return rows.map((row) => ({
       toolCallId: row.tool_call_id as ToolCallId,
       name: row.name,
       output: row.output ?? undefined,

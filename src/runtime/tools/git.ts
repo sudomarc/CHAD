@@ -3,9 +3,9 @@
  */
 
 import { z } from 'zod';
-import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
-import { BaseTool, type ToolSpec, resolveWithin } from './base.js';
-import { ShellTool } from './shell.js';
+import type { ToolResult } from '../../domain/contracts.js';
+import { BaseTool } from './base.js';
+import type { ShellTool } from './shell.js';
 
 // ============================================================================
 // Git Status Tool

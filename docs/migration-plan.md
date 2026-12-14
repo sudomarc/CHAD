@@ -14,7 +14,7 @@ truth is the set of GitHub issues and pull requests, not this file.
 | Phase 1 — Foundation TypeScript | Done (PR #96) |
 | Phase 2 — Gateway & providers | Done (PR #97) |
 | Phase 3 — Runtime & tools | Done (PR #101) |
-| Phase 4 — CLI & TUI | Done (PR #101, PR #108); the diff view is in progress (#99) |
+| Phase 4 — CLI & TUI | Done (PR #101, PR #108, PR #109) |
 | Phase 5 — Context, memory, persistence | In progress; the session commands are in PR #108 (#100) |
 | Phase 6 — Packaging & distribution | Done for Debian and APT |
 | Phase 7 — Python removal & cleanup | Not started |

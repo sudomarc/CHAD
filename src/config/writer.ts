@@ -8,8 +8,6 @@ import { parse as parseToml, stringify } from '@iarna/toml';
 import type { Config } from '../domain/contracts.js';
 import { ConfigSchema } from './schema.js';
 
-const CONFIG_FILENAME = 'chad.toml';
-
 // ============================================================================
 // Atomic Write
 // ============================================================================

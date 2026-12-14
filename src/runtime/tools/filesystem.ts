@@ -5,6 +5,7 @@
 import { open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { glob } from 'glob';
 import { z } from 'zod';
 import type { ToolCallId, ToolDiff, ToolResult } from '../../domain/contracts.js';
@@ -21,25 +22,31 @@ import { BaseTool, isMissingFileError, isSecretPath, resolveCanonicalWithin } fr
 const MAX_DIFF_CONTENT_CHARS = 64_000;
 
 /**
+ * The content of a file, with the part that was left out marked.
+ */
+interface FileContent {
+  readonly content: string;
+  /** True when a part of the file is missing. */
+  readonly truncated: boolean;
+}
+
+/**
  * Build the change carried by the result of a file tool.
  *
  * The content is bounded here, at the place where it is captured: the
  * interface receives a change it can show without reading the file again.
  */
-function buildDiff(path: string, before: string, after: string): ToolDiff {
-  const boundedBefore = boundContent(before);
-  const boundedAfter = boundContent(after);
-
+function buildDiff(path: string, before: FileContent, after: FileContent): ToolDiff {
   return {
     path,
-    before: boundedBefore.content,
-    after: boundedAfter.content,
-    truncated: boundedBefore.truncated || boundedAfter.truncated,
+    before: before.content,
+    after: after.content,
+    truncated: before.truncated || after.truncated,
   };
 }
 
 /** Cut a content that is too large, with an explicit marker. */
-function boundContent(content: string): { content: string; truncated: boolean } {
+function boundContent(content: string): FileContent {
   if (content.length <= MAX_DIFF_CONTENT_CHARS) {
     return { content, truncated: false };
   }
@@ -57,15 +64,16 @@ function boundContent(content: string): { content: string; truncated: boolean } 
  * A file that does not exist yet has no content: the change then shows every
  * line as added. Only the beginning of a large file is read: the change is
  * cut anyway, and a file of several megabytes must not fill the memory of
- * the process.
+ * the process. The part that was not read is marked: the user must know
+ * that the view is not the whole file.
  */
-async function readExistingContent(filePath: string): Promise<string> {
+async function readExistingContent(filePath: string): Promise<FileContent> {
   let handle: FileHandle;
   try {
     handle = await open(filePath, 'r');
   } catch (error) {
     if (isMissingFileError(error)) {
-      return '';
+      return { content: '', truncated: false };
     }
     throw error;
   }
@@ -75,7 +83,20 @@ async function readExistingContent(filePath: string): Promise<string> {
     // larger than what was read.
     const buffer = Buffer.alloc(MAX_DIFF_CONTENT_CHARS + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead).toString('utf-8');
+    // The decoder keeps a character that is cut by the limit instead of
+    // replacing it: the end of the content is a character, not a piece of
+    // one.
+    const decoder = new StringDecoder('utf-8');
+    const content = decoder.write(buffer.subarray(0, bytesRead));
+
+    if (bytesRead <= MAX_DIFF_CONTENT_CHARS) {
+      return { content, truncated: false };
+    }
+
+    return {
+      content: `${content}\n…[content truncated: the rest of the file was not read]`,
+      truncated: true,
+    };
   } finally {
     await handle.close();
   }
@@ -182,7 +203,7 @@ export class WriteTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Written ${args.path}`,
-      diff: buildDiff(args.path, before, args.content),
+      diff: buildDiff(args.path, before, boundContent(args.content)),
     };
   }
 }
@@ -243,7 +264,7 @@ export class EditTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Edited ${args.path}`,
-      diff: buildDiff(args.path, content, newContent),
+      diff: buildDiff(args.path, boundContent(content), boundContent(newContent)),
     };
   }
 }
@@ -303,7 +324,7 @@ export class MultiEditTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Applied ${args.edits.length} edits to ${args.path}`,
-      diff: buildDiff(args.path, before, content),
+      diff: buildDiff(args.path, boundContent(before), boundContent(content)),
     };
   }
 }

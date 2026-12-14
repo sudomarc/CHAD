@@ -71,6 +71,22 @@ describe('WriteTool', () => {
     // Only the beginning of the file is read: the whole file is not loaded.
     expect(result.diff?.before.length).toBeLessThan(70_000);
   });
+
+  it('keeps a character that is cut by the limit whole', async () => {
+    // The limit falls in the middle of a character of several bytes.
+    const filler = 'é'.repeat(40_000);
+    await writeFile(join(workspace, 'big.txt'), filler, 'utf-8');
+
+    const tool = new WriteTool();
+    const result = await tool.call({ path: 'big.txt', content: 'small\n' }, context());
+
+    // The character is not replaced by the mark of an incomplete sequence.
+    expect(result.diff?.before).not.toContain('�');
+    expect(result.diff?.before).toContain('é'.repeat(30_000));
+    // The part of the file that was not read is marked.
+    expect(result.diff?.truncated).toBe(true);
+    expect(result.diff?.before).toContain('the rest of the file was not read');
+  });
 });
 
 describe('EditTool', () => {

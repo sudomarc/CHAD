@@ -2,7 +2,7 @@
  * Base tool implementation with workspace-boundary enforcement and Zod validation.
  */
 
-import { z } from 'zod';
+import type { z } from 'zod';
 import type { ToolResult, ToolCallId } from '../../domain/contracts.js';
 
 // ============================================================================

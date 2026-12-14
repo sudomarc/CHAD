@@ -13,7 +13,7 @@
     "build:macos": "bun build --compile --target=bun-darwin-x64 --outfile dist/chad-darwin-x64 src/cli/index.ts && bun build --compile --target=bun-darwin-arm64 --outfile dist/chad-darwin-arm64 src/cli/index.ts",
     "build:windows": "bun build --compile --target=bun-windows-x64 --outfile dist/chad-windows-x64.exe src/cli/index.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "biome lint src tests",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "test": "bun test",

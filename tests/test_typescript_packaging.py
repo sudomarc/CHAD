@@ -43,7 +43,7 @@ class TypeScriptDebianPackageTests(unittest.TestCase):
             self.assertEqual(
                 build.returncode,
                 0,
-                f"Package build failed:\\n{build.stdout}\\n{build.stderr}",
+                f"Package build failed:\n{build.stdout}\n{build.stderr}",
             )
 
             package = output / f"chad_{debian_version}_amd64.deb"

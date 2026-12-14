@@ -39,7 +39,7 @@ export class WorkspaceEscapeError extends Error {
 export function resolveWithin(workspace: string, ...parts: string[]): string {
   const root = resolve(workspace);
   const target = resolve(root, ...parts);
-  if (!target.startsWith(root + '/') && target !== root) {
+  if (!target.startsWith(`${root}/`) && target !== root) {
     throw new WorkspaceEscapeError(target);
   }
   return target;

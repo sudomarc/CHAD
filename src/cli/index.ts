@@ -378,6 +378,9 @@ async function runTui(options: TuiOptions): Promise<void> {
     // The interface applies the same budgets as `chad run`: a limit that the
     // user has configured must not apply to one entry point only.
     limits: resolveLimits({}, config),
+    // The same store as `chad run`: the interface lists the sessions that the
+    // command line recorded, and records its own turns there.
+    openSessionStore: () => getSessionStore(),
   });
 }
 

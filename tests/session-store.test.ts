@@ -127,4 +127,31 @@ describe('SessionStore tasks', () => {
     const restored = store.getTask(task.id);
     expect(restored?.messages[0]?.toolCalls).toEqual([]);
   });
+
+  it('marks a task as resumed', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-4', 'resume me');
+    store.saveTask(task, sessionId);
+
+    // A task that was never restored is not marked.
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeUndefined();
+
+    store.markTaskResumed(task.id);
+
+    const marked = store.listTasks(sessionId)[0]?.resumedAt;
+    expect(marked).toBeInstanceOf(Date);
+  });
+
+  it('keeps the resumed marker when the task is saved again', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-5', 'resume then save');
+    store.saveTask(task, sessionId);
+    store.markTaskResumed(task.id);
+
+    // The marker says that the conversation was restored: saving the task
+    // again must not erase it.
+    store.saveTask(task, sessionId);
+
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
+  });
 });

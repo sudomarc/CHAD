@@ -5,6 +5,7 @@
 import { render } from 'ink';
 import { createElement } from 'react';
 import type { LoopLimits } from '../domain/contracts.js';
+import type { SessionStore } from '../runtime/sessions/store.js';
 import { TuiApp } from './app.js';
 
 export interface RenderTuiOptions {
@@ -16,6 +17,8 @@ export interface RenderTuiOptions {
   readonly configPath?: string;
   /** Limits of the agent loop, read from the configuration file. */
   readonly limits?: LoopLimits;
+  /** Store of the recorded sessions, opened on demand. */
+  readonly openSessionStore?: () => SessionStore;
 }
 
 export async function renderTui(options: RenderTuiOptions): Promise<void> {
@@ -27,6 +30,7 @@ export async function renderTui(options: RenderTuiOptions): Promise<void> {
       standalone: options.standalone,
       configPath: options.configPath,
       limits: options.limits,
+      openSessionStore: options.openSessionStore,
     }),
     { exitOnCtrlC: true }
   );

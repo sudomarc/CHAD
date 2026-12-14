@@ -25,6 +25,17 @@ export const SLASH_COMMANDS: readonly SlashCommandDefinition[] = [
     usage: '/models',
   },
   { name: 'status', description: 'Show runtime status and budgets', usage: '/status' },
+  {
+    name: 'session',
+    description: 'List the recorded sessions and resume one',
+    usage: '/session [id]',
+  },
+  { name: 'cd', description: 'Change the workspace of the tools', usage: '/cd <path>' },
+  {
+    name: 'config',
+    description: 'Show the effective configuration',
+    usage: '/config',
+  },
   { name: 'clear', description: 'Clear the conversation', usage: '/clear' },
   { name: 'exit', description: 'Quit CHAD', usage: '/exit' },
 ];
@@ -44,6 +55,10 @@ export type SlashAction =
   | { readonly kind: 'model-show' }
   | { readonly kind: 'model-picker' }
   | { readonly kind: 'model-select'; readonly model: string }
+  | { readonly kind: 'session-list' }
+  | { readonly kind: 'session-select'; readonly session: string }
+  | { readonly kind: 'cd'; readonly path: string }
+  | { readonly kind: 'config' }
   | { readonly kind: 'error'; readonly message: string };
 
 export interface SlashCommandContext {
@@ -123,12 +138,55 @@ export function resolveSlashCommand(
     case 'models':
       return { kind: 'model-picker' };
 
+    case 'session': {
+      if (!argument) {
+        return { kind: 'session-list' };
+      }
+      return { kind: 'session-select', session: argument };
+    }
+
+    case 'cd': {
+      if (!argument) {
+        return {
+          kind: 'error',
+          message: 'Usage: /cd <path>. The path of the workspace of the tools.',
+        };
+      }
+      // The command is split on the spaces, so the parts of a path are
+      // joined back. The quotes around a path that holds spaces are
+      // removed: they are a way to write the path, not part of it.
+      return { kind: 'cd', path: unquote(parsed.args.join(' ')) };
+    }
+
+    case 'config':
+      return { kind: 'config' };
+
     default:
       return {
         kind: 'error',
         message: `Unknown command '/${parsed.name}'. Type /help for the command list.`,
       };
   }
+}
+
+/**
+ * Remove the quotes around an argument.
+ *
+ * The quotes are a way to write a value that holds spaces: they are not
+ * part of the value.
+ */
+function unquote(value: string): string {
+  if (value.length < 2) {
+    return value;
+  }
+
+  const first = value[0];
+  const last = value[value.length - 1];
+  if ((first === '"' || first === "'") && first === last) {
+    return value.slice(1, -1);
+  }
+
+  return value;
 }
 
 /** Human readable rendering of the command list. */

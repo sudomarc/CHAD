@@ -96,6 +96,52 @@ describe('resolveSlashCommand', () => {
     });
   });
 
+  it('resolves the session commands', () => {
+    expect(resolveSlashCommand('/session', context)).toEqual({ kind: 'session-list' });
+    expect(resolveSlashCommand('/session sess-abc', context)).toEqual({
+      kind: 'session-select',
+      session: 'sess-abc',
+    });
+  });
+
+  it('resolves the workspace command', () => {
+    expect(resolveSlashCommand('/cd /tmp', context)).toEqual({ kind: 'cd', path: '/tmp' });
+    expect(resolveSlashCommand('/cd ../other', context)).toEqual({
+      kind: 'cd',
+      path: '../other',
+    });
+  });
+
+  it('keeps a path with spaces', () => {
+    expect(resolveSlashCommand('/cd /tmp/my project', context)).toEqual({
+      kind: 'cd',
+      path: '/tmp/my project',
+    });
+  });
+
+  it('removes the quotes around a path', () => {
+    expect(resolveSlashCommand('/cd "/tmp/my project"', context)).toEqual({
+      kind: 'cd',
+      path: '/tmp/my project',
+    });
+    expect(resolveSlashCommand("/cd '/tmp/my project'", context)).toEqual({
+      kind: 'cd',
+      path: '/tmp/my project',
+    });
+  });
+
+  it('refuses a workspace command without a path', () => {
+    const action = resolveSlashCommand('/cd', context);
+    expect(action?.kind).toBe('error');
+    if (action?.kind === 'error') {
+      expect(action.message).toContain('/cd <path>');
+    }
+  });
+
+  it('resolves the configuration command', () => {
+    expect(resolveSlashCommand('/config', context)).toEqual({ kind: 'config' });
+  });
+
   it('rejects unknown commands', () => {
     const action = resolveSlashCommand('/nope', context);
     expect(action?.kind).toBe('error');

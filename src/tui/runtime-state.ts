@@ -5,7 +5,7 @@
  * React or Ink dependency so it can be unit tested directly.
  */
 
-import type { LoopLimits } from '../domain/contracts.js';
+import type { LoopLimits, Message, ToolCall, ToolResult } from '../domain/contracts.js';
 import { DEFAULT_LOOP_LIMITS } from '../domain/contracts.js';
 import type { RuntimeEvent } from '../domain/events.js';
 import type { Activity, BudgetState, RuntimeStateSnapshot, TranscriptEntry } from './types.js';
@@ -70,6 +70,71 @@ export class RuntimeStateStore {
 
   addError(content: string): void {
     this.entries.push({ kind: 'error', id: this.nextId('error'), content });
+  }
+
+  /**
+   * Show a restored conversation in the transcript.
+   *
+   * The messages of a recorded task are history: they are shown, but they are
+   * never dispatched again. The system message is left out: the runtime
+   * builds a new one for the next turn.
+   */
+  restoreConversation(messages: readonly Message[], results: readonly ToolResult[]): void {
+    const calls = new Map<string, ToolCall>();
+    for (const message of messages) {
+      for (const call of message.toolCalls ?? []) {
+        calls.set(call.id, call);
+      }
+    }
+
+    const outcomes = new Map<string, ToolResult>();
+    for (const result of results) {
+      outcomes.set(result.toolCallId, result);
+    }
+
+    for (const message of messages) {
+      switch (message.role) {
+        case 'user':
+          this.entries.push({
+            kind: 'user',
+            id: this.nextId('user'),
+            content: message.content,
+          });
+          break;
+
+        case 'assistant':
+          if (message.content) {
+            this.entries.push({
+              kind: 'assistant',
+              id: this.nextId('assistant'),
+              content: message.content,
+              streaming: false,
+            });
+          }
+          break;
+
+        case 'tool': {
+          const callId = message.toolCallId;
+          const call = callId ? calls.get(callId) : undefined;
+          const result = callId ? outcomes.get(callId) : undefined;
+          this.entries.push({
+            kind: 'tool',
+            id: this.nextId('tool'),
+            toolCallId: callId ?? `restored-${this.sequence}`,
+            tool: call?.name ?? result?.name ?? 'tool',
+            args: call?.arguments ?? {},
+            status: result?.error ? 'error' : 'ok',
+            output: result?.output,
+            error: result?.error,
+          });
+          break;
+        }
+
+        case 'system':
+          // The system prompt is rebuilt by the runtime for the next turn.
+          break;
+      }
+    }
   }
 
   clear(): void {

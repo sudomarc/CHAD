@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { render } from 'ink-testing-library';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeCredential } from '../src/config/credentials.js';
+import { Task } from '../src/domain/contracts.js';
 import type { Message } from '../src/domain/contracts.js';
 import type {
   ModelResponse,
@@ -16,12 +17,15 @@ import type {
   StreamChunk,
 } from '../src/gateway/contracts.js';
 import { FakeProvider } from '../src/gateway/registry.js';
+import { SessionStore } from '../src/runtime/sessions/store.js';
 import { TuiApp } from '../src/tui/app.js';
 
 /** Provider that asks for a shell tool call and then answers. */
 class ToolCallingProvider implements Provider {
   readonly name = 'tool-caller';
   private served = false;
+
+  constructor(private readonly command: string[] = ['echo', 'chad-output-marker']) {}
 
   capabilitiesFor() {
     return {
@@ -47,7 +51,7 @@ class ToolCallingProvider implements Provider {
             name: 'shell',
             // The command prints a marker that is absent from the arguments,
             // so the test can only pass if the tool *output* is rendered.
-            arguments: { command: ['echo', 'chad-output-marker'], timeoutSeconds: 5 },
+            arguments: { command: this.command, timeoutSeconds: 5 },
           },
         ],
         stopReason: 'tool_use',
@@ -297,6 +301,238 @@ describe('TuiApp', () => {
     expect(frame).toContain('ANTHROPIC_API_KEY');
     // The fake model must not answer on behalf of the failed provider.
     expect(frame).not.toContain('\n ok\n');
+  });
+});
+
+describe('TuiApp workspace, sessions and configuration', () => {
+  let workspace: string;
+  let other: string;
+  let store: SessionStore;
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'chad-tui-workspace-'));
+    other = await mkdtemp(join(tmpdir(), 'chad-tui-other-'));
+    store = new SessionStore(join(workspace, 'sessions.db'));
+  });
+
+  afterEach(async () => {
+    store.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(other, { recursive: true, force: true });
+  });
+
+  /** Submit a slash command and wait for the frame that answers it. */
+  async function submit(
+    stdin: { write: (data: string) => void },
+    lastFrame: () => string | undefined,
+    command: string,
+    predicate: (frame: string) => boolean
+  ): Promise<string> {
+    stdin.write(command);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+    return await waitForFrame(lastFrame, predicate);
+  }
+
+  it('reports the effective configuration without exposing a secret', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        configPath={join(workspace, 'chad.toml')}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/config', (value) =>
+      value.includes('provider: fake')
+    );
+
+    expect(frame).toContain('workspace:');
+    expect(frame).toContain('config file:');
+    expect(frame).toContain('limits:');
+    expect(frame).toContain('credential:');
+    // The configuration never shows the value of a key.
+    expect(frame).not.toContain('api_key');
+    expect(frame).not.toContain('sk-');
+  });
+
+  it('changes the workspace of the tools', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, `/cd ${other}`, (value) =>
+      value.includes('Workspace set to')
+    );
+
+    expect(frame).toContain(other);
+  });
+
+  it('refuses a workspace that does not exist', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/cd /does-not-exist-at-all', (value) =>
+      value.includes('the directory does not exist')
+    );
+
+    expect(frame).toContain('does-not-exist-at-all');
+  });
+
+  it('runs the tools in the new workspace', async () => {
+    // The command prints the directory it runs in: the output shows the
+    // workspace that the tools really use.
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="tool-caller"
+        model="tool-caller-model"
+        createProvider={() => new ToolCallingProvider(['pwd'])}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    await submit(stdin, lastFrame, `/cd ${other}`, (value) => value.includes('Workspace set to'));
+
+    stdin.write('where am i');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Permission required · shell'));
+    stdin.write('y');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('ok · shell'));
+    expect(findOutputLine(frame, other)).toBeDefined();
+  });
+
+  it('lists the recorded sessions', async () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    const frame = await submit(stdin, lastFrame, '/session', (value) =>
+      value.includes('Select a session')
+    );
+
+    expect(frame).toContain(sessionId);
+    expect(frame).toContain('1 task(s)');
+  });
+
+  it('records its own turns so they can be resumed later', async () => {
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => new FakeProvider()}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+    stdin.write('say hello');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('ok'));
+
+    const sessions = store.listSessions();
+    expect(sessions).toHaveLength(1);
+
+    const tasks = store.listTasks(sessions[0]?.id ?? ('' as never));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.description).toBe('say hello');
+  });
+
+  it('restores a recorded conversation without replaying its tool calls', async () => {
+    // A recorded turn that called a tool. The tool must not run again when
+    // the conversation is restored.
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    task.messages = [
+      { id: 'm1', role: 'system', content: 'You are CHAD.' },
+      { id: 'm2', role: 'user', content: 'read the file' },
+      {
+        id: 'm3',
+        role: 'assistant',
+        content: 'reading',
+        toolCalls: [{ id: 'call-1', name: 'read', arguments: { path: 'a.txt' } }],
+      },
+      { id: 'm4', role: 'tool', content: 'the recorded output', toolCallId: 'call-1' },
+    ];
+    task.results = [{ toolCallId: 'call-1', name: 'read', output: 'the recorded output' }];
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+    for (const result of task.results) {
+      store.saveToolResult(task.id, result);
+    }
+
+    let requests = 0;
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => {
+          requests += 1;
+          return new FakeProvider();
+        }}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The list of the sessions, then the list of its tasks.
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    // The list registers its keyboard handler after it is mounted.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    const frame = await waitForFrame(lastFrame, (value) => value.includes('Session restored'));
+    expect(frame).toContain('read the file');
+    expect(frame).toContain('the recorded output');
+    // The restored tool call is history: it is shown, not dispatched.
+    expect(requests).toBe(0);
+
+    // The task is marked as resumed.
+    expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
   });
 });
 

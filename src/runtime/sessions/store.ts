@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   error TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  resumed_at TEXT,
   FOREIGN KEY (session_id) REFERENCES sessions(id)
 );
 
@@ -132,10 +133,13 @@ function parseStoredToolCalls(value: string | null): ToolCall[] {
 
 export class SessionStore {
   private db: SqliteDatabase;
+  /** Path of the database file; shown to the user by the interface. */
+  readonly path: string;
 
   constructor(dbPath: string) {
     const resolvedPath = resolve(dbPath);
     mkdirSync(dirname(resolvedPath), { recursive: true });
+    this.path = resolvedPath;
     this.db = openSqliteDatabase(resolvedPath);
     this.db.exec(SCHEMA);
     this.migrate();
@@ -154,6 +158,14 @@ export class SessionStore {
 
     if (!columns.some((column) => column.name === 'tool_calls')) {
       this.db.exec('ALTER TABLE messages ADD COLUMN tool_calls TEXT');
+    }
+
+    const taskColumns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{
+      name: string;
+    }>;
+
+    if (!taskColumns.some((column) => column.name === 'resumed_at')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN resumed_at TEXT');
     }
   }
 
@@ -206,10 +218,12 @@ export class SessionStore {
     model?: string;
     createdAt: Date;
     updatedAt: Date;
+    /** When the task was restored into a session, if it was. */
+    resumedAt?: Date;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, description, status, provider, model, created_at, updated_at
+        `SELECT id, description, status, provider, model, created_at, updated_at, resumed_at
          FROM tasks WHERE session_id = ? ORDER BY created_at ASC`
       )
       .all(sessionId) as Array<{
@@ -220,6 +234,7 @@ export class SessionStore {
       model: string | null;
       created_at: string;
       updated_at: string;
+      resumed_at: string | null;
     }>;
 
     return rows.map((row) => ({
@@ -230,7 +245,18 @@ export class SessionStore {
       model: row.model ?? undefined,
       createdAt: parseIso(row.created_at),
       updatedAt: parseIso(row.updated_at),
+      resumedAt: row.resumed_at ? parseIso(row.resumed_at) : undefined,
     }));
+  }
+
+  /**
+   * Mark a task as restored.
+   *
+   * The marker says that the conversation of the task was resumed in a
+   * session: the recorded tool calls are history, they are never replayed.
+   */
+  markTaskResumed(taskId: TaskId): void {
+    this.db.prepare('UPDATE tasks SET resumed_at = ? WHERE id = ?').run(nowIso(), taskId);
   }
 
   /** The most recently updated task of a session, rebuilt from the store. */
@@ -315,6 +341,7 @@ export class SessionStore {
           error: string | null;
           created_at: string;
           updated_at: string;
+          resumed_at: string | null;
         }
       | undefined;
 

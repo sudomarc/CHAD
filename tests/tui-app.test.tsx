@@ -534,6 +534,68 @@ describe('TuiApp workspace, sessions and configuration', () => {
     // The task is marked as resumed.
     expect(store.listTasks(sessionId)[0]?.resumedAt).toBeInstanceOf(Date);
   });
+
+  it('sends the restored conversation with the next turn', async () => {
+    // The provider records the messages it receives: the restored ones must
+    // be part of the history of the next turn.
+    const sessionId = store.createSession();
+    const task = new Task('task-recorded', 'a recorded task');
+    task.messages = [
+      { id: 'm1', role: 'system', content: 'You are CHAD.' },
+      { id: 'm2', role: 'user', content: 'read the file' },
+      { id: 'm3', role: 'assistant', content: 'reading' },
+    ];
+    store.saveTask(task, sessionId, 'fake', 'fake-model');
+    for (const message of task.messages) {
+      store.saveMessage(task.id, message);
+    }
+
+    const received: Message[][] = [];
+    const { stdin, lastFrame } = render(
+      <TuiApp
+        workspaceRoot={workspace}
+        providerName="fake"
+        createProvider={() => {
+          const provider = new FakeProvider();
+          const request = provider.request.bind(provider);
+          provider.request = async (model, messages, tools) => {
+            received.push([...messages]);
+            return request(model, messages, tools);
+          };
+          return provider;
+        }}
+        openSessionStore={() => store}
+      />
+    );
+
+    await waitForMount();
+
+    // The list of the sessions, then the list of its tasks.
+    await submit(stdin, lastFrame, '/session', (value) => value.includes('Select a session'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Tasks of'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('Session restored'));
+
+    // The next turn carries the restored conversation.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('and now the next one');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stdin.write('\r');
+
+    await waitForFrame(lastFrame, (value) => value.includes('ok'));
+
+    const messages = received[0] ?? [];
+    const contents = messages.map((message) => message.content);
+    expect(contents).toContain('read the file');
+    expect(contents).toContain('and now the next one');
+    // The system prompt comes first, then the user turn.
+    expect(messages[0]?.role).toBe('system');
+  });
 });
 
 describe('TuiApp provider selection', () => {

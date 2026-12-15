@@ -303,6 +303,33 @@ export class AgentLoop implements EventEmitter {
         detail: '',
       });
 
+      // The reason why the provider stopped is part of the answer. A
+      // response that stopped because of an error is a failure, and a
+      // response that was cut short is not a success: the run says so
+      // instead of ending as if the task were done.
+      if (response.stopReason === 'error' || response.stopReason === 'max_tokens') {
+        const reason =
+          response.stopReason === 'error'
+            ? `Provider error: ${response.content || 'the provider stopped with an error'}`
+            : 'The answer was cut short: the model reached the limit of tokens';
+
+        // Every announced call needs a result, otherwise the provider
+        // rejects the history.
+        if (response.toolCalls.length > 0) {
+          await this.recordUnansweredCalls(response.toolCalls, reason);
+        }
+
+        this.task.messages.push({
+          id: newMessageId(),
+          role: 'assistant',
+          content: response.content,
+          ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {}),
+        });
+
+        this.task.transition('failed');
+        return this.finish(response.stopReason === 'error' ? 'failed' : 'stopped', reason);
+      }
+
       // No tool calls = final answer
       if (response.toolCalls.length === 0) {
         const assistantMessage: Message = {
@@ -380,7 +407,9 @@ export class AgentLoop implements EventEmitter {
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
-            content: toolCall.error,
+            // The model must know that the call could not be built: an
+            // empty message tells it that the tool returned nothing.
+            content: `The tool failed: ${toolCall.error}`,
             toolCallId: toolCall.id,
           });
           await this.emitEvent('tool_completed', {
@@ -404,7 +433,9 @@ export class AgentLoop implements EventEmitter {
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
-            content: '',
+            // The model must know that the tool does not exist: an empty
+            // message tells it that the tool returned nothing.
+            content: `The tool failed: ${result.error}`,
             toolCallId: toolCall.id,
           });
           continue;
@@ -469,7 +500,9 @@ export class AgentLoop implements EventEmitter {
             this.task.messages.push({
               id: newMessageId(),
               role: 'tool',
-              content: 'Permission denied by user',
+              // The model must know that the call was refused: the next
+              // turn can ask again, or answer without the tool.
+              content: `The tool failed: Permission denied by user`,
               toolCallId: toolCall.id,
             });
             await this.emitEvent('tool_completed', {
@@ -554,7 +587,12 @@ export class AgentLoop implements EventEmitter {
         this.task.messages.push({
           id: newMessageId(),
           role: 'tool',
-          content: output,
+          // The model must see the failure of the tool: an empty message
+          // tells it that the tool returned nothing, and not that it
+          // failed. The failure is what the next turn is built on.
+          content: result.error
+            ? `The tool failed: ${result.error}${output ? `\n${output}` : ''}`
+            : output,
           toolCallId: toolCall.id,
         });
       }

@@ -2,7 +2,7 @@
  * The discovery of the workspace and of the instructions of a repository.
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -156,6 +156,79 @@ describe('the instruction files', () => {
   });
 });
 
+describe('the links of the instruction files', () => {
+  it('refuses an instruction file that points outside the workspace', async () => {
+    // The link is the attack: the file that is named `AGENTS.md` points to
+    // a file that is not in the workspace, and its content would reach
+    // the model.
+    const outside = await mkdtemp(join(tmpdir(), 'chad-outside-'));
+    try {
+      await writeFile(join(outside, 'private.md'), 'the private content\n', 'utf-8');
+      await symlink(join(outside, 'private.md'), join(workspace, 'AGENTS.md'));
+
+      const loaded = await loadInstructionFiles(workspace);
+
+      expect(loaded.files).toEqual([]);
+      expect(loaded.skipped.some((file) => file.reason === 'outside-the-workspace')).toBe(true);
+      // The content of the target is nowhere in the result.
+      expect(JSON.stringify(loaded)).not.toContain('the private content');
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an instruction file that points to a secret', async () => {
+    // The link stays inside the workspace, but it names a file that holds
+    // a secret: the policy of the secrets applies to the target.
+    await makeFile('.env', 'API_KEY=the-secret-value\n');
+    await symlink(join(workspace, '.env'), join(workspace, 'AGENTS.md'));
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toEqual([]);
+    expect(loaded.skipped.some((file) => file.reason === 'secret')).toBe(true);
+    expect(JSON.stringify(loaded)).not.toContain('the-secret-value');
+  });
+
+  it('accepts an instruction file that points inside the workspace', async () => {
+    await makeFile('docs/rules.md', 'the rules of the repository\n');
+    await symlink(join(workspace, 'docs/rules.md'), join(workspace, 'AGENTS.md'));
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toHaveLength(1);
+    expect(loaded.files[0]?.text).toBe('the rules of the repository\n');
+  });
+
+  it('reports a file that cannot be reached as unreadable', async () => {
+    // A root ignores the mode of a directory: the case cannot be built.
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+
+    const locked = join(workspace, 'locked');
+    await mkdir(locked, { recursive: true });
+    await chmod(locked, 0o000);
+
+    try {
+      const loaded = await loadInstructionFiles(locked);
+
+      expect(loaded.files).toEqual([]);
+      expect(loaded.skipped[0]?.reason).toBe('unreadable');
+      expect(loaded.skipped[0]?.detail).toBeTruthy();
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  });
+
+  it('reads a file that is exactly at the limit', async () => {
+    await makeFile('AGENTS.md', 'x'.repeat(MAX_INSTRUCTION_BYTES));
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toHaveLength(1);
+    expect(loaded.files[0]?.bytes).toBe(MAX_INSTRUCTION_BYTES);
+  });
+});
+
 describe('the instructions that apply to a path', () => {
   it('resolves the instructions of the nested projects', async () => {
     await mkdir(join(workspace, '.git'), { recursive: true });
@@ -216,6 +289,16 @@ describe('the instructions that apply to a path', () => {
     );
 
     expect(set.files.every((file) => isWithin(workspace, file.path))).toBe(true);
+  });
+
+  it('walks into a directory whose name starts with two dots', async () => {
+    // `..cache` is a directory of the workspace, and not a traversal of a
+    // parent: the instructions it holds apply to the files it holds.
+    await makeFile('..cache/AGENTS.md', 'the rules of the cache\n');
+
+    const set = await findApplicableInstructions(workspace, join(workspace, '..cache'));
+
+    expect(set.files.map((file) => file.path)).toEqual([join(workspace, '..cache', 'AGENTS.md')]);
   });
 });
 

@@ -798,6 +798,11 @@ export class AgentLoop implements EventEmitter {
    * The instructions of the repository are discovered in the workspace of
    * the run, and they are inserted as project data: the policy of CHAD
    * comes first, and the instructions cannot change it.
+   *
+   * The label of the workspace names the root the tools are bound to, and
+   * not the root the instructions were discovered from: a repository holds
+   * several workspaces, and a path that the model builds from the label
+   * must resolve against the root of the tools.
    */
   private async buildSystemPrompt(task: Task): Promise<string> {
     const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
@@ -805,11 +810,16 @@ export class AgentLoop implements EventEmitter {
     const capabilities = this.provider.capabilitiesFor(this.model);
     const reserved = Math.floor(capabilities.contextWindow / 4);
 
-    return contextForSet(set, task.description, {
-      maxTokens: capabilities.contextWindow,
-      reservedTokens: reserved,
-      availableTokens: Math.max(0, capabilities.contextWindow - reserved),
-    }).systemPrompt;
+    return contextForSet(
+      set,
+      task.description,
+      {
+        maxTokens: capabilities.contextWindow,
+        reservedTokens: reserved,
+        availableTokens: Math.max(0, capabilities.contextWindow - reserved),
+      },
+      workspaceRoot
+    ).systemPrompt;
   }
 
   /**

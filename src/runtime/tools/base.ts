@@ -3,9 +3,13 @@
  */
 
 import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
+
+// The policy of the secrets belongs to the security boundary. It is
+// re-exported here because the tools are its main user.
+export { isSecretPath } from '../../security/secrets.js';
 
 // ============================================================================
 // Tool Specification
@@ -104,34 +108,6 @@ export async function resolveCanonicalWithin(
   }
 
   return canonical;
-}
-
-/**
- * Whether a path names a file that holds a secret.
- *
- * The read-only policy lets the model read the files of the workspace without
- * a confirmation. A file that usually holds a secret — an environment file, a
- * private key, a registry token — must not reach the model context: it is
- * refused instead of being read.
- */
-export function isSecretPath(path: string): boolean {
-  const name = basename(path).toLowerCase();
-
-  if (name === '.env' || name.startsWith('.env.')) {
-    return true;
-  }
-  if (/\.(pem|key|p12|pfx|jks|keystore)$/.test(name)) {
-    return true;
-  }
-  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)) {
-    return true;
-  }
-  if (
-    ['.npmrc', '.pypirc', '.netrc', '.htpasswd', 'credentials.json', 'secrets.json'].includes(name)
-  ) {
-    return true;
-  }
-  return false;
 }
 
 /** Whether a path is the root itself or one of its descendants. */

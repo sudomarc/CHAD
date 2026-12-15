@@ -65,12 +65,33 @@ export function estimateTokens(text: string): number {
 }
 
 /**
+ * The largest number of refusals that are named in the prompt.
+ *
+ * The report of the files that were not applied is part of the prompt, and
+ * it must not grow without bound: a repository with many directories would
+ * fill the context with the names of the files that do not exist.
+ */
+export const MAX_REPORTED_SKIPPED = 20;
+
+/**
+ * The refusals that are worth naming.
+ *
+ * A file that is missing is not a refusal: there was nothing to refuse.
+ */
+function reportableRefusals(skipped: readonly SkippedInstruction[]): SkippedInstruction[] {
+  return skipped.filter((file) => file.reason !== 'missing');
+}
+
+/**
  * Select the instructions that fit the budget, and build the prompt.
  *
  * The most general instructions are left out first: the instructions of
  * the nearest directory apply to the files of the task, and they are the
  * ones that must stay. Every file that is left out is named in the
  * prompt, so that nothing is dropped silently.
+ *
+ * The report of the refusals is part of the prompt, and it is measured
+ * with it: the prompt that is returned is the prompt that was measured.
  */
 export function selectContext(
   task: string,
@@ -83,10 +104,7 @@ export function selectContext(
   const selected = [...instructions];
 
   while (selected.length > 0) {
-    // The report of the files that were left out does not count against
-    // the budget: it is a short list of paths, and it is what keeps the
-    // budget honest.
-    const prompt = buildSystemPrompt(task, selected, workspaceRoot);
+    const prompt = buildSystemPrompt(task, selected, workspaceRoot, dropped);
     if (estimateTokens(prompt) <= budget.availableTokens) {
       break;
     }
@@ -111,7 +129,7 @@ export function selectContext(
       ...budget,
       availableTokens: Math.max(0, budget.availableTokens - estimatedTokens),
     },
-    truncated: dropped.length > skipped.length,
+    truncated: estimatedTokens > budget.availableTokens || dropped.length > skipped.length,
   };
 }
 
@@ -132,6 +150,10 @@ const INSTRUCTION_CLOSE = '--- END REPOSITORY INSTRUCTIONS ---';
  * the instructions of the repository, which are data. The files that were
  * refused are named at the end, so that the user and the model know that
  * an instruction file exists and was not applied.
+ *
+ * The `workspaceRoot` is the root of the workspace of the run — the root
+ * the tools are bound to. It is not necessarily the root the instructions
+ * were discovered from: a repository holds several workspaces.
  */
 export function buildSystemPrompt(
   task: string,
@@ -153,11 +175,16 @@ export function buildSystemPrompt(
     prompt += `${INSTRUCTION_CLOSE}\n`;
   }
 
-  if (skipped.length > 0) {
+  const refusals = reportableRefusals(skipped);
+  if (refusals.length > 0) {
     prompt += '\nInstruction files that were not applied:\n';
-    for (const file of skipped) {
+    for (const file of refusals.slice(0, MAX_REPORTED_SKIPPED)) {
       const detail = file.detail ? ` (${file.detail})` : '';
       prompt += `- ${file.path}: ${file.reason}${detail}\n`;
+    }
+    const rest = refusals.length - MAX_REPORTED_SKIPPED;
+    if (rest > 0) {
+      prompt += `- and ${rest} more\n`;
     }
   }
 
@@ -167,11 +194,17 @@ export function buildSystemPrompt(
 /**
  * The context of a run: the prompt, the instructions that were read, and
  * the budget that is left.
+ *
+ * The scope of the instructions and the root of the workspace are two
+ * different things: the instructions of a repository apply to every
+ * workspace of the repository, and the label of the prompt must name the
+ * root the tools are bound to.
  */
 export function contextForSet(
   set: InstructionSet,
   task: string,
-  budget: ContextBudget
+  budget: ContextBudget,
+  workspaceRoot: string = set.scopeRoot
 ): SelectedContext {
-  return selectContext(task, set.files, set.workspaceRoot, budget, set.skipped);
+  return selectContext(task, set.files, workspaceRoot, budget, set.skipped);
 }

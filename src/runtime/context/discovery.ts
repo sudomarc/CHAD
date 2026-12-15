@@ -12,9 +12,11 @@
  * and the instructions of the root apply to everything.
  */
 
-import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { existsSync, constants as fsConstants } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { isSecretPath } from '../../security/secrets.js';
 
 // ============================================================================
 // Markers
@@ -91,6 +93,7 @@ export type InstructionSkipReason =
   | 'missing'
   | 'unreadable'
   | 'oversized'
+  | 'secret'
   | 'outside-the-workspace'
   | 'budget-exhausted';
 
@@ -105,8 +108,12 @@ export interface SkippedInstruction {
 
 /** The instructions that apply to a target, and the ones that were refused. */
 export interface InstructionSet {
-  /** The directory the instructions were resolved from. */
-  readonly workspaceRoot: string;
+  /**
+   * The root of the scope: the directory the instructions were resolved
+   * from. It is the root of the repository, and not necessarily the
+   * workspace of the run.
+   */
+  readonly scopeRoot: string;
   /** The path the instructions were resolved for. */
   readonly targetPath: string;
   /** The instructions that were read, in the order of their application. */
@@ -231,74 +238,162 @@ export function markersOf(directory: string): readonly string[] {
 // Instruction files
 // ============================================================================
 
-/** Read one instruction file, or say why it was not read. */
+/**
+ * The flags of the reading of an instruction file.
+ *
+ * `O_NOFOLLOW` refuses a link that appeared at the last moment: the file
+ * that was validated is the file that is read. `O_NONBLOCK` keeps the
+ * reading from waiting on a device that never answers.
+ */
+const READ_FLAGS = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+
+/** The code of an error of the file system. */
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/** Whether an error means that the file is not there. */
+function isMissingError(error: unknown): boolean {
+  return errorCode(error) === 'ENOENT';
+}
+
+/** The detail of an error, for the report of a refusal. */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Read one instruction file, or say why it was not read.
+ *
+ * The file is read through its canonical target: a link that points outside
+ * the scope, or to a file that holds a secret, is refused before anything
+ * is read. The read is bounded, and the size that is charged to the budget
+ * is the size that was really read: a file that grows between the check and
+ * the read cannot cross the limit.
+ */
 async function readInstructionFile(
   directory: string,
   name: InstructionFileName,
-  budget: { remaining: number }
+  budget: { remaining: number },
+  scopeRoot: string
 ): Promise<{ file?: InstructionFile; skipped?: SkippedInstruction }> {
   const path = resolve(directory, name);
 
-  let size: number;
+  // The target of the file is resolved first: a link that points outside
+  // the scope must never be followed, and the file that holds a secret
+  // must never reach the model.
+  let canonical: string;
   try {
-    const stats = await stat(path);
-    if (!stats.isFile()) {
-      return { skipped: { path, name, reason: 'unreadable', detail: 'not a file' } };
+    canonical = await realpath(path);
+  } catch (error) {
+    if (isMissingError(error)) {
+      // The file is not there: it is not an error, it is simply nothing.
+      return { skipped: { path, name, reason: 'missing' } };
     }
-    size = stats.size;
-  } catch {
-    // The file is not there: it is not an error, it is simply nothing.
-    return { skipped: { path, name, reason: 'missing' } };
+    return {
+      skipped: { path, name, reason: 'unreadable', detail: describeError(error) },
+    };
   }
 
-  if (size > MAX_INSTRUCTION_BYTES) {
+  if (!isWithin(scopeRoot, canonical)) {
     return {
       skipped: {
         path,
         name,
-        reason: 'oversized',
-        detail: `${size} bytes, the limit is ${MAX_INSTRUCTION_BYTES}`,
+        reason: 'outside-the-workspace',
+        detail: `the file points to ${canonical}, outside ${scopeRoot}`,
       },
     };
   }
 
-  if (size > budget.remaining) {
+  if (isSecretPath(canonical)) {
     return {
-      skipped: {
-        path,
-        name,
-        reason: 'budget-exhausted',
-        detail: `${size} bytes, ${budget.remaining} bytes are left`,
-      },
+      skipped: { path, name, reason: 'secret', detail: 'the file holds a secret' },
     };
   }
 
-  let text: string;
+  let handle: FileHandle;
   try {
-    text = await readFile(path, 'utf-8');
+    handle = await open(canonical, READ_FLAGS);
+  } catch (error) {
+    if (isMissingError(error)) {
+      return { skipped: { path, name, reason: 'missing' } };
+    }
+    return {
+      skipped: { path, name, reason: 'unreadable', detail: describeError(error) },
+    };
+  }
+
+  try {
+    // The size is taken from the file that is open, and not from the path:
+    // the file that is read is the one that is measured.
+    const opened = await handle.stat();
+    if (!opened.isFile()) {
+      return {
+        skipped: { path, name, reason: 'unreadable', detail: 'not a regular file' },
+      };
+    }
+
+    if (opened.size > MAX_INSTRUCTION_BYTES) {
+      return {
+        skipped: {
+          path,
+          name,
+          reason: 'oversized',
+          detail: `${opened.size} bytes, the limit is ${MAX_INSTRUCTION_BYTES}`,
+        },
+      };
+    }
+
+    if (opened.size > budget.remaining) {
+      return {
+        skipped: {
+          path,
+          name,
+          reason: 'budget-exhausted',
+          detail: `${opened.size} bytes, ${budget.remaining} bytes are left`,
+        },
+      };
+    }
+
+    // One byte more than the limit is read: a file that grew after the
+    // measure is caught here, and not after the content reached the model.
+    const buffer = Buffer.alloc(MAX_INSTRUCTION_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+
+    if (bytesRead > MAX_INSTRUCTION_BYTES) {
+      return {
+        skipped: {
+          path,
+          name,
+          reason: 'oversized',
+          detail: `the file grew to ${bytesRead} bytes, the limit is ${MAX_INSTRUCTION_BYTES}`,
+        },
+      };
+    }
+
+    budget.remaining -= bytesRead;
+    const text = buffer.subarray(0, bytesRead).toString('utf-8');
+
+    return {
+      file: {
+        path,
+        name,
+        scope: directory,
+        text,
+        bytes: bytesRead,
+        precedence: 0,
+      },
+    };
   } catch (error) {
     return {
-      skipped: {
-        path,
-        name,
-        reason: 'unreadable',
-        detail: error instanceof Error ? error.message : String(error),
-      },
+      skipped: { path, name, reason: 'unreadable', detail: describeError(error) },
     };
+  } finally {
+    await handle.close();
   }
-
-  budget.remaining -= size;
-
-  return {
-    file: {
-      path,
-      name,
-      scope: directory,
-      text,
-      bytes: size,
-      precedence: 0,
-    },
-  };
 }
 
 /**
@@ -306,16 +401,20 @@ async function readInstructionFile(
  *
  * The files that are refused are reported, and not hidden: the user must
  * know that an instruction file was not applied.
+ *
+ * The `scopeRoot` is the directory the files must stay in: a file that
+ * points outside of it is refused.
  */
 export async function loadInstructionFiles(
   directory: string,
-  budget: { remaining: number } = { remaining: MAX_TOTAL_INSTRUCTION_BYTES }
+  budget: { remaining: number } = { remaining: MAX_TOTAL_INSTRUCTION_BYTES },
+  scopeRoot: string = directory
 ): Promise<{ files: InstructionFile[]; skipped: SkippedInstruction[] }> {
   const files: InstructionFile[] = [];
   const skipped: SkippedInstruction[] = [];
 
   for (const name of INSTRUCTION_FILES) {
-    const result = await readInstructionFile(directory, name, budget);
+    const result = await readInstructionFile(directory, name, budget, resolve(scopeRoot));
     if (result.file) {
       files.push(result.file);
     } else if (result.skipped) {
@@ -368,7 +467,10 @@ export async function findApplicableInstructions(
     const relativeTarget = relative(root, target);
     let current = root;
     directories.push(current);
-    if (relativeTarget && !relativeTarget.startsWith('..')) {
+    // Only a real traversal of a parent is refused. A directory whose name
+    // starts with two dots — `..cache` — is a directory of the workspace.
+    const escapes = relativeTarget === '..' || relativeTarget.startsWith(`..${sep}`);
+    if (relativeTarget && !escapes) {
       for (const part of relativeTarget.split(sep)) {
         if (!part) continue;
         current = resolve(current, part);
@@ -387,14 +489,14 @@ export async function findApplicableInstructions(
 
   let precedence = 0;
   for (const directory of directories) {
-    const loaded = await loadInstructionFiles(directory, budget);
+    const loaded = await loadInstructionFiles(directory, budget, root);
     for (const file of loaded.files) {
       files.push({ ...file, precedence: precedence++ });
     }
     skipped.push(...loaded.skipped);
   }
 
-  return { workspaceRoot: root, targetPath: target, files, skipped };
+  return { scopeRoot: root, targetPath: target, files, skipped };
 }
 
 /**

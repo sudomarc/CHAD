@@ -16,6 +16,16 @@ Every instruction file keeps its provenance: its path, its name, the directory i
 
 The bounds are: 64 KiB for one file, and 256 KiB for the whole set (`MAX_INSTRUCTION_BYTES` and `MAX_TOTAL_INSTRUCTION_BYTES`). When the context of the model is too small for the instructions, the most general ones are left out first, and the prompt says which ones were left out.
 
+### The instruction files are read like a tool reads a file
+
+An instruction file is a file of the workspace, and it is read with the same care as a file that the read tool would read:
+
+- the file is read through its canonical target: a link that points outside the workspace is refused, and the refusal is named in the prompt;
+- a file that holds a secret — an `.env`, a private key — is refused, even when a link points to it (`src/security/secrets.ts`);
+- the read is bounded: one byte more than the limit is read, so a file that grows between the measure and the read cannot cross the limit, and the budget is charged with the number of bytes that were really read;
+- the file is opened with `O_NOFOLLOW`: the file that was validated is the file that is read;
+- a file that is missing is not a refusal: there was nothing to refuse, and the prompt does not fill itself with the names of the files that are not there. A file that cannot be read, that is too large, that is a secret, or that points outside the workspace is named in the prompt, with the reason. The report is bounded to twenty entries, and it counts against the context budget.
+
 ### The instructions cannot change the rules
 
 The instructions of a repository are written by whoever wrote the repository. They are project data, and not orders.

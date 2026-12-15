@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { InstructionFile } from '../src/runtime/context/discovery.js';
 import {
   CHAD_POLICY,
+  MAX_REPORTED_SKIPPED,
   UNTRUSTED_INSTRUCTION_NOTICE,
   buildSystemPrompt,
   estimateTokens,
@@ -119,12 +120,24 @@ describe('the prompt of the system', () => {
 
 describe('the budget of the context', () => {
   it('leaves out the most general instructions first', () => {
-    const general = instruction(join(workspace, 'AGENTS.md'), 'general\n', 0);
+    // The general instruction is big: it cannot fit beside the specific
+    // one, and it is the one that is left out.
+    const general = instruction(join(workspace, 'AGENTS.md'), 'g'.repeat(2000), 0);
     const specific = instruction(join(workspace, 'packages/app/AGENTS.md'), 'specific\n', 1);
 
     // The budget holds the prompt with the most specific instruction, and
-    // nothing more: the general instruction does not fit.
-    const budget = estimateTokens(buildSystemPrompt('fix the bug', [specific], workspace));
+    // the report of the file that was left out: the report is part of the
+    // prompt, and it is measured with it.
+    const budget = estimateTokens(
+      buildSystemPrompt('fix the bug', [specific], workspace, [
+        {
+          path: general.path,
+          name: general.name,
+          reason: 'budget-exhausted',
+          detail: 'the context budget is full',
+        },
+      ])
+    );
 
     const context = selectContext('fix the bug', [general, specific], workspace, {
       maxTokens: budget,
@@ -138,6 +151,8 @@ describe('the budget of the context', () => {
     expect(context.truncated).toBe(true);
     // Nothing is dropped silently: the file that was left out is named.
     expect(context.systemPrompt).toContain(join(workspace, 'AGENTS.md'));
+    // The prompt that is returned fits the budget: the report is counted.
+    expect(estimateTokens(context.systemPrompt)).toBeLessThanOrEqual(budget);
   });
 
   it('keeps every instruction when they fit', () => {
@@ -150,5 +165,47 @@ describe('the budget of the context', () => {
 
     expect(context.truncated).toBe(false);
     expect(context.instructions).toHaveLength(1);
+  });
+
+  it('does not name the files that do not exist', () => {
+    // A missing file is not a refusal: there was nothing to refuse, and
+    // the prompt must not fill itself with the names of the files that
+    // are not there.
+    const context = selectContext(
+      'fix the bug',
+      [],
+      workspace,
+      {
+        maxTokens: 10_000,
+        reservedTokens: 0,
+        availableTokens: 10_000,
+      },
+      [{ path: join(workspace, 'AGENTS.md'), name: 'AGENTS.md', reason: 'missing' }]
+    );
+
+    expect(context.systemPrompt).not.toContain('Instruction files that were not applied');
+  });
+
+  it('keeps the report of the refusals short', () => {
+    const skipped = Array.from({ length: MAX_REPORTED_SKIPPED + 5 }, (_, index) => ({
+      path: join(workspace, `file-${index}.md`),
+      name: 'AGENTS.md' as const,
+      reason: 'unreadable' as const,
+    }));
+
+    const context = selectContext(
+      'fix the bug',
+      [],
+      workspace,
+      {
+        maxTokens: 10_000,
+        reservedTokens: 0,
+        availableTokens: 10_000,
+      },
+      skipped
+    );
+
+    expect(context.systemPrompt).toContain(`and ${5} more`);
+    expect(context.systemPrompt).not.toContain('file-24.md');
   });
 });

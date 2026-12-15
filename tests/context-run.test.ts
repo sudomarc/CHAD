@@ -3,7 +3,7 @@
  * model, and they cannot change the rules of CHAD.
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -145,5 +145,71 @@ describe('the context of a run', () => {
 
     expect(report.outcome).toBe('completed');
     expect(provider.received[0]?.[0]?.content).toContain(CHAD_POLICY);
+  });
+
+  it('names the workspace of the run, and not the root of the repository', async () => {
+    // The repository holds several workspaces. The instructions of the
+    // repository apply to all of them, but the label of the prompt must
+    // name the root the tools are bound to: a path that the model builds
+    // from the label must resolve against that root.
+    const project = join(workspace, 'packages', 'app');
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await mkdir(project, { recursive: true });
+    await writeFile(join(workspace, 'AGENTS.md'), 'the rules of the repository\n', 'utf-8');
+
+    const provider = new RecordingProvider();
+    const task = new Task('task-workspace-label', 'fix the bug');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: new ToolRegistry(),
+      model: 'recording-model',
+      policy: new ConfiguredPermissionPolicy([]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      workspaceRoot: project,
+    });
+
+    await loop.run();
+
+    const content = provider.received[0]?.[0]?.content ?? '';
+    expect(content).toContain(`Workspace root: ${project}`);
+    expect(content).not.toContain(`Workspace root: ${workspace}\n`);
+    // The instructions of the repository are still applied.
+    expect(content).toContain('the rules of the repository');
+  });
+
+  it('does not send the content of a file outside the workspace to the model', async () => {
+    // The instruction file is a link that points outside the workspace:
+    // the content of its target must never reach the provider.
+    const outside = await mkdtemp(join(tmpdir(), 'chad-run-outside-'));
+    try {
+      await writeFile(join(outside, 'private.md'), 'the private content\n', 'utf-8');
+      await symlink(join(outside, 'private.md'), join(workspace, 'AGENTS.md'));
+
+      const provider = new RecordingProvider();
+      const task = new Task('task-escape', 'fix the bug');
+
+      const loop = new AgentLoop({
+        task,
+        provider,
+        registry: new ToolRegistry(),
+        model: 'recording-model',
+        policy: new ConfiguredPermissionPolicy([]),
+        sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+        limits,
+        workspaceRoot: workspace,
+      });
+
+      await loop.run();
+
+      const content = provider.received[0]?.[0]?.content ?? '';
+      expect(content).not.toContain('the private content');
+      // The refusal is named: nothing is dropped silently.
+      expect(content).toContain('outside-the-workspace');
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

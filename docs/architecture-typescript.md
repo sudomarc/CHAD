@@ -67,6 +67,8 @@ The discovery (`src/runtime/context/discovery.ts`) finds the root of the workspa
 ### 7. Security
 Permission decisions, workspace policy, secret handling, audit trail, sandbox integration (bwrap/sandbox-exec).
 
+The policy of the secrets is shared by every path that can reach the model context: the tools that read a file, the tools that search the workspace, the patches of Git, and the instruction files of a repository (`src/security/secrets.ts`).
+
 ### 8. Persistence
 Sessions, event history, configuration metadata, project memory. SQLite via `better-sqlite3`.
 

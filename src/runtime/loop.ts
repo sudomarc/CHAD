@@ -191,10 +191,22 @@ export class AgentLoop implements EventEmitter {
     // turn: providers require the first non-system message to come from the
     // user. Any prior conversation supplied by the caller is kept between
     // the system prompt and the new user turn.
+    const context = await this.buildContext(this.task);
+    if (context.overflow) {
+      // The prompt does not fit the context window of the model, even
+      // without any instruction: the run would send more than the model
+      // can hold. The run stops here, with the reason.
+      this.task.transition('failed');
+      return this.finish(
+        'failed',
+        `The task and the instructions of the repository do not fit the context window of the model: ${context.estimatedTokens} tokens are needed, ${context.availableTokens} are available`
+      );
+    }
+
     const systemMessage: Message = {
       id: newMessageId(),
       role: 'system',
-      content: await this.buildSystemPrompt(this.task),
+      content: context.systemPrompt,
     };
     const userMessage: Message = {
       id: newMessageId(),
@@ -793,7 +805,8 @@ export class AgentLoop implements EventEmitter {
   }
 
   /**
-   * Build the prompt of the system.
+   * Build the context of the run: the prompt of the system, and the size
+   * of that prompt.
    *
    * The instructions of the repository are discovered in the workspace of
    * the run, and they are inserted as project data: the policy of CHAD
@@ -804,22 +817,35 @@ export class AgentLoop implements EventEmitter {
    * several workspaces, and a path that the model builds from the label
    * must resolve against the root of the tools.
    */
-  private async buildSystemPrompt(task: Task): Promise<string> {
+  private async buildContext(task: Task): Promise<{
+    readonly systemPrompt: string;
+    readonly estimatedTokens: number;
+    readonly availableTokens: number;
+    readonly overflow: boolean;
+  }> {
     const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
     const set = await resolveInstructions(workspaceRoot);
     const capabilities = this.provider.capabilitiesFor(this.model);
     const reserved = Math.floor(capabilities.contextWindow / 4);
+    const availableTokens = Math.max(0, capabilities.contextWindow - reserved);
 
-    return contextForSet(
+    const context = contextForSet(
       set,
       task.description,
       {
         maxTokens: capabilities.contextWindow,
         reservedTokens: reserved,
-        availableTokens: Math.max(0, capabilities.contextWindow - reserved),
+        availableTokens,
       },
       workspaceRoot
-    ).systemPrompt;
+    );
+
+    return {
+      systemPrompt: context.systemPrompt,
+      estimatedTokens: context.estimatedTokens,
+      availableTokens,
+      overflow: context.overflow,
+    };
   }
 
   /**

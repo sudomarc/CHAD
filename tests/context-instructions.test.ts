@@ -208,4 +208,35 @@ describe('the budget of the context', () => {
     expect(context.systemPrompt).toContain(`and ${5} more`);
     expect(context.systemPrompt).not.toContain('file-24.md');
   });
+
+  it('says when the prompt does not fit the budget', () => {
+    // The task and the policy are the mandatory part of the prompt. When
+    // they do not fit, the run cannot use the prompt: the model would
+    // receive more than its context window holds.
+    const context = selectContext(
+      'a task that is far too long for the budget'.repeat(100),
+      [],
+      workspace,
+      {
+        maxTokens: 100,
+        reservedTokens: 0,
+        availableTokens: 100,
+      }
+    );
+
+    expect(context.overflow).toBe(true);
+    expect(context.estimatedTokens).toBeGreaterThan(100);
+    // The instructions were left out, but the prompt still does not fit.
+    expect(context.instructions).toEqual([]);
+  });
+
+  it('does not say that the prompt overflows when it fits', () => {
+    const context = selectContext('fix the bug', [], workspace, {
+      maxTokens: 10_000,
+      reservedTokens: 0,
+      availableTokens: 10_000,
+    });
+
+    expect(context.overflow).toBe(false);
+  });
 });

@@ -212,4 +212,29 @@ describe('the context of a run', () => {
       await rm(outside, { recursive: true, force: true });
     }
   });
+
+  it('refuses a task that does not fit the context window of the model', async () => {
+    // The model would receive more than its context window holds. The run
+    // stops before the first request, and says why.
+    const provider = new RecordingProvider();
+    const task = new Task('task-too-long', 'x'.repeat(200_000));
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: new ToolRegistry(),
+      model: 'recording-model',
+      policy: new ConfiguredPermissionPolicy([]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      workspaceRoot: workspace,
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('failed');
+    expect(report.error).toMatch(/context window/i);
+    // The provider was never called.
+    expect(provider.received).toHaveLength(0);
+  });
 });

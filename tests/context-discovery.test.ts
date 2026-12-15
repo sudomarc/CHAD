@@ -2,7 +2,17 @@
  * The discovery of the workspace and of the instructions of a repository.
  */
 
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -15,6 +25,7 @@ import {
   loadInstructionFiles,
   resolveInstructions,
 } from '../src/runtime/context/discovery.js';
+import { isOpenFileAt, pathOfOpenFile } from '../src/security/paths.js';
 
 let workspace = '';
 
@@ -226,6 +237,62 @@ describe('the links of the instruction files', () => {
 
     expect(loaded.files).toHaveLength(1);
     expect(loaded.files[0]?.bytes).toBe(MAX_INSTRUCTION_BYTES);
+  });
+
+  it('refuses a file that was replaced while it was read', async () => {
+    // The parent of the file is replaced by a link between the
+    // validation of the path and the opening of the file. The file that
+    // is open is then another one, and the read is refused.
+    const outside = await mkdtemp(join(tmpdir(), 'chad-swapped-'));
+    try {
+      await mkdir(join(workspace, 'docs'), { recursive: true });
+      await writeFile(join(workspace, 'docs', 'AGENTS.md'), 'the rules\n', 'utf-8');
+      await writeFile(join(outside, 'AGENTS.md'), 'the private content\n', 'utf-8');
+
+      const canonical = await realpath(join(workspace, 'docs', 'AGENTS.md'));
+      const identity = await stat(canonical);
+
+      // The parent is replaced by a link to a directory outside the
+      // workspace.
+      await rm(join(workspace, 'docs'), { recursive: true });
+      await symlink(outside, join(workspace, 'docs'));
+
+      // The file that is opened now is the one outside the workspace.
+      const handle = await open(canonical, 'r');
+      try {
+        expect(await isOpenFileAt(handle, canonical, identity)).toBe(false);
+
+        // The path of the open file says where it really is.
+        const actual = await pathOfOpenFile(handle);
+        if (actual !== null) {
+          expect(actual).toBe(join(outside, 'AGENTS.md'));
+          expect(actual).not.toBe(canonical);
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('sees the file that is really open', async () => {
+    await makeFile('AGENTS.md', 'the rules\n');
+
+    const canonical = await realpath(join(workspace, 'AGENTS.md'));
+    const identity = await stat(canonical);
+    const handle = await open(canonical, 'r');
+
+    try {
+      // The file that is open is the file of the path.
+      expect(await isOpenFileAt(handle, canonical, identity)).toBe(true);
+      const actual = await pathOfOpenFile(handle);
+      if (actual !== null) {
+        expect(actual).toBe(canonical);
+      }
+    } finally {
+      await handle.close();
+    }
   });
 });
 

@@ -57,6 +57,14 @@ export interface SelectedContext {
   readonly budget: ContextBudget;
   /** Whether an instruction file was left out to fit the budget. */
   readonly truncated: boolean;
+  /** The size of the prompt, in tokens. */
+  readonly estimatedTokens: number;
+  /**
+   * Whether the prompt does not fit the budget, even without any
+   * instruction. The run cannot use it: the model would receive more
+   * than its context window holds.
+   */
+  readonly overflow: boolean;
 }
 
 /** The estimation of the size of a text: one token is about four characters. */
@@ -129,7 +137,9 @@ export function selectContext(
       ...budget,
       availableTokens: Math.max(0, budget.availableTokens - estimatedTokens),
     },
-    truncated: estimatedTokens > budget.availableTokens || dropped.length > skipped.length,
+    truncated: dropped.length > skipped.length,
+    estimatedTokens,
+    overflow: estimatedTokens > budget.availableTokens,
   };
 }
 

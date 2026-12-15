@@ -13,9 +13,11 @@
  */
 
 import { existsSync, constants as fsConstants } from 'node:fs';
+import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
-import { open, realpath } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { isOpenFileAt } from '../../security/paths.js';
 import { isSecretPath } from '../../security/secrets.js';
 
 // ============================================================================
@@ -314,6 +316,21 @@ async function readInstructionFile(
     };
   }
 
+  // The identity of the file that is validated. A file that is replaced
+  // between this measure and the opening has another identity, and the
+  // read is refused.
+  let validated: Stats;
+  try {
+    validated = await stat(canonical);
+  } catch (error) {
+    if (isMissingError(error)) {
+      return { skipped: { path, name, reason: 'missing' } };
+    }
+    return {
+      skipped: { path, name, reason: 'unreadable', detail: describeError(error) },
+    };
+  }
+
   let handle: FileHandle;
   try {
     handle = await open(canonical, READ_FLAGS);
@@ -327,6 +344,21 @@ async function readInstructionFile(
   }
 
   try {
+    // The file that is open must be the file that was validated: a
+    // directory of the path can be replaced by a link between the
+    // validation and the opening, and the read would then leave the
+    // workspace.
+    if (!(await isOpenFileAt(handle, canonical, validated))) {
+      return {
+        skipped: {
+          path,
+          name,
+          reason: 'unreadable',
+          detail: 'the file was replaced while it was read',
+        },
+      };
+    }
+
     // The size is taken from the file that is open, and not from the path:
     // the file that is read is the one that is measured.
     const opened = await handle.stat();
@@ -370,6 +402,19 @@ async function readInstructionFile(
           name,
           reason: 'oversized',
           detail: `the file grew to ${bytesRead} bytes, the limit is ${MAX_INSTRUCTION_BYTES}`,
+        },
+      };
+    }
+
+    // The budget is charged with the number of bytes that were really
+    // read: a file that grew cannot make the budget go below zero.
+    if (bytesRead > budget.remaining) {
+      return {
+        skipped: {
+          path,
+          name,
+          reason: 'budget-exhausted',
+          detail: `the file grew to ${bytesRead} bytes, ${budget.remaining} bytes are left`,
         },
       };
     }

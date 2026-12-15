@@ -24,7 +24,15 @@ An instruction file is a file of the workspace, and it is read with the same car
 - a file that holds a secret — an `.env`, a private key — is refused, even when a link points to it (`src/security/secrets.ts`);
 - the read is bounded: one byte more than the limit is read, so a file that grows between the measure and the read cannot cross the limit, and the budget is charged with the number of bytes that were really read;
 - the file is opened with `O_NOFOLLOW`: the file that was validated is the file that is read;
+- the identity of the file that is open is compared with the identity of the file that was validated, and the path the system knows for the open file is compared with the validated path: a parent directory that was replaced by a link between the validation and the opening is refused (`src/security/paths.ts`);
+- the budget is charged with the number of bytes that were really read: a file that grows between the measure and the read cannot make the budget go below zero;
 - a file that is missing is not a refusal: there was nothing to refuse, and the prompt does not fill itself with the names of the files that are not there. A file that cannot be read, that is too large, that is a secret, or that points outside the workspace is named in the prompt, with the reason. The report is bounded to twenty entries, and it counts against the context budget.
+
+### The prompt must fit the model
+
+When the instructions do not fit the context window of the model, the most general ones are left out first, and the prompt says which ones were left out.
+
+When the task and the policy of CHAD — the mandatory part of the prompt — do not fit, the run stops before the first request and says how many tokens are needed and how many are available. A prompt that is too large would be refused by the provider anyway.
 
 ### The instructions cannot change the rules
 

@@ -283,6 +283,21 @@ describe('the report of a run', () => {
     expect(report.unverified).toContain('the tool failing failed: the tool could not do it');
   });
 
+  it('does not say that a tool failed when the call never ran', async () => {
+    // The call of an unknown tool is never executed: it did not fail.
+    const provider = new ScriptedProvider([
+      response('I will call a tool that does not exist.', [call('missing', {})]),
+      response('It does not exist.'),
+    ]);
+
+    const report = await run(provider, new ToolRegistry());
+
+    expect(report.unverified).toContain(
+      'the call of the tool missing was not completed: Unknown tool: missing'
+    );
+    expect(report.unverified.some((note) => note.includes('the tool missing failed'))).toBe(false);
+  });
+
   it('reports nothing when the run changed nothing', async () => {
     const provider = new ScriptedProvider([response('Nothing to do.')]);
 

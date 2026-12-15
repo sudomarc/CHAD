@@ -442,7 +442,8 @@ export class AgentLoop implements EventEmitter {
             error: toolCall.error,
           };
           this.task.results.push(refused);
-          this.ledger.noteResult(toolCall.name, refused);
+          // The call was never executed: it did not fail.
+          this.ledger.noteUnanswered(toolCall.name, toolCall.error);
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -470,7 +471,8 @@ export class AgentLoop implements EventEmitter {
             error: reason,
           };
           this.task.results.push(result);
-          this.ledger.noteResult(toolCall.name, result);
+          // There is no such tool: the call was never executed.
+          this.ledger.noteUnanswered(toolCall.name, result.error ?? 'Unknown tool');
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -548,7 +550,8 @@ export class AgentLoop implements EventEmitter {
               error: 'Permission denied by user',
             };
             this.task.results.push(denied);
-            this.ledger.noteResult(toolCall.name, denied);
+            // The user refused the call: it never ran.
+            this.ledger.noteUnanswered(toolCall.name, denied.error ?? 'Permission denied by user');
             this.task.messages.push({
               id: newMessageId(),
               role: 'tool',
@@ -1005,7 +1008,7 @@ export class AgentLoop implements EventEmitter {
       };
       this.task.results.push(refused);
       // The call was announced and did not run: the report says so.
-      this.ledger.noteResult(call.name, refused);
+      this.ledger.noteUnanswered(call.name, reason);
       this.task.messages.push({
         id: newMessageId(),
         role: 'tool',

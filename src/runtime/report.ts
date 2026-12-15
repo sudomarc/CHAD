@@ -89,6 +89,18 @@ export class RunLedger {
   }
 
   /**
+   * Note a call that was announced and never executed.
+   *
+   * A call that did not run did not fail: the user refused it, the
+   * limits stopped it, or the answer was cut in the middle. The report
+   * says what happened to it.
+   */
+  noteUnanswered(name: string, reason: string): void {
+    this.order++;
+    this.failures.push(`the call of the tool ${name} was not completed: ${reason}`);
+  }
+
+  /**
    * The files that the tools changed.
    *
    * The paths are absolute: the report is read by the user, and a path

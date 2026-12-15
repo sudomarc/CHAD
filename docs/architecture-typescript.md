@@ -183,7 +183,9 @@ The ledger of the run keeps the facts — the files that the tools changed, the 
 
 - `filesChanged` holds the absolute path of every file that a tool changed;
 - `checksRun` holds the commands that ran, with their outcome: `bun test — passed`, or `bun test — failed: …`;
-- `unverified` holds the things that were not verified in this run: a tool that failed, a file that was changed and not read back, and an answer that says that a check ran when no check ran.
+- `unverified` holds the things that were not verified in this run: a tool that failed, a call that was announced and never executed, a file that was changed and not read back, and an answer that says that a check ran when no check ran.
+
+A call that never ran is not a tool that failed: the report says `the call of the tool X was not completed: …` for a refusal, a limit or a cancellation, and `the tool X failed: …` for a tool that ran and failed.
 
 A run that changed nothing reports nothing.
 

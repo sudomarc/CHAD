@@ -61,6 +61,17 @@ export type StreamChunk =
       readonly type: 'usage';
       readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
     }
+  | {
+      /**
+       * The reason why the provider stopped the stream.
+       *
+       * A stream that ends because the model reached the limit of its
+       * tokens is not a finished answer: the runtime must know, or it
+       * reports a truncated answer as a success.
+       */
+      readonly type: 'stop_reason';
+      readonly stopReason: ModelResponse['stopReason'];
+    }
   | { readonly type: 'error'; readonly error: Error };
 
 // ============================================================================

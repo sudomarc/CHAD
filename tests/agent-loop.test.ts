@@ -740,7 +740,9 @@ describe('AgentLoop permissions', () => {
     expect(report.actions.some((action) => action.kind === 'tool_call')).toBe(false);
 
     const toolMessage = task.messages.find((message) => message.role === 'tool');
-    expect(toolMessage?.content).toBe('Permission denied by user');
+    // The model must see that the call was refused: the next turn is
+    // built on it.
+    expect(toolMessage?.content).toContain('Permission denied by user');
   });
 
   it('fails closed when an ask decision has no interactive resolver', async () => {

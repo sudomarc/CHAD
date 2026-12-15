@@ -287,8 +287,17 @@ type StreamChunk =
   | { type: "tool_call"; toolCall: ToolCall }
   | { type: "tool_call_delta"; toolCallId: string; partial: Partial<ToolCall> }
   | { type: "usage"; usage: { inputTokens: number; outputTokens: number } }
+  // The reason why the provider stopped the stream: a stream that was cut
+  // by the limit of the tokens is not a finished answer.
+  | { type: "stop_reason"; stopReason: ModelResponse["stopReason"] }
   | { type: "error"; error: Error };
 ```
+
+### The reasons why a provider stopped (`src/gateway/stop-reason.ts`)
+
+Every provider names the end of its answer in its own way. The adapters translate it into the four reasons the runtime knows: `end_turn` (the answer is complete), `max_tokens` (the answer was cut), `tool_use` (the answer asks for a tool) and `error` (the answer failed).
+
+The reason travels with the stream, in a `stop_reason` chunk. A stream that ends because the model reached the limit of its tokens would otherwise be reported as a finished answer.
 
 ### Provider Registry
 ```typescript

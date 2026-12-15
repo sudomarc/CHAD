@@ -3,6 +3,13 @@
 ## Tool contract
 Every tool declares a stable identifier, purpose, validated input schema, structured output, risk classification, timeout, and permission requirement. Tool implementations must be independently testable.
 
+## The failure of a tool
+A tool that fails says why, and the reason reaches the model: the message that goes back to the provider carries the error of the tool, and not an empty output. An empty message tells the model that the tool returned nothing, and the next turn cannot build on the failure.
+
+The same holds for the calls that never ran: the refusal of the arguments, the refusal of the user, the refusal of the policy, a tool that is not registered, and a call that the provider could not build. Each one is reported to the model with its reason.
+
+The reason why the provider stopped is honoured too: a response that stopped because of an error ends the run as a failure, and a response that was cut short ends the run as stopped — not as a success. The calls of a response that was cut short are not executed. The reason travels with the stream: a stream that was cut by the limit of the tokens is not a finished answer (`src/gateway/stop-reason.ts`).
+
 ## Initial tool groups
 - Filesystem: list, read, create, edit, move, delete.
 - Search: filename/glob and content search.

@@ -20,6 +20,7 @@ import {
   providerStreamError,
 } from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
+import { openAiStopReason } from '../stop-reason.js';
 
 export abstract class OpenAICompatibleProvider implements Provider {
   abstract readonly name: string;
@@ -140,6 +141,14 @@ export abstract class OpenAICompatibleProvider implements Provider {
         }
 
         if (choice.finish_reason) {
+          // The reason why the stream ends is part of the answer: a
+          // stream that was cut by the limit of the tokens is not a
+          // finished answer.
+          yield {
+            type: 'stop_reason',
+            stopReason: openAiStopReason(choice.finish_reason),
+          };
+
           if (chunk.usage) {
             yield {
               type: 'usage',
@@ -328,14 +337,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
       }
     }
 
-    const stopReason =
-      choice.finish_reason === 'stop'
-        ? 'end_turn'
-        : choice.finish_reason === 'length'
-          ? 'max_tokens'
-          : choice.finish_reason === 'tool_calls'
-            ? 'tool_use'
-            : 'error';
+    const stopReason = openAiStopReason(choice.finish_reason ?? '');
 
     return {
       content,

@@ -303,6 +303,42 @@ export class AgentLoop implements EventEmitter {
         detail: '',
       });
 
+      // The reason why the provider stopped is part of the answer. A
+      // response that stopped because of an error is a failure, and a
+      // response that was cut short is not a success: the run says so
+      // instead of ending as if the task were done.
+      if (response.stopReason === 'error' || response.stopReason === 'max_tokens') {
+        const reason =
+          response.stopReason === 'error'
+            ? `Provider error: ${response.content || 'the provider stopped with an error'}`
+            : 'The answer was cut short: the model reached the limit of tokens';
+
+        // The turn of the assistant comes before its results: a provider
+        // expects the call to precede its result.
+        this.task.messages.push({
+          id: newMessageId(),
+          role: 'assistant',
+          content: response.content,
+          ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {}),
+        });
+
+        // Every announced call needs a result, otherwise the provider
+        // rejects the history.
+        if (response.toolCalls.length > 0) {
+          await this.recordUnansweredCalls(response.toolCalls, reason);
+        }
+
+        // The user can cancel while the events are emitted: the
+        // cancellation is honoured before the outcome is committed.
+        if (this.cancelled) {
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
+        this.task.transition('failed');
+        return this.finish(response.stopReason === 'error' ? 'failed' : 'stopped', reason);
+      }
+
       // No tool calls = final answer
       if (response.toolCalls.length === 0) {
         const assistantMessage: Message = {
@@ -380,7 +416,9 @@ export class AgentLoop implements EventEmitter {
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
-            content: toolCall.error,
+            // The model must know that the call could not be built: an
+            // empty message tells it that the tool returned nothing.
+            content: `The tool failed: ${toolCall.error}`,
             toolCallId: toolCall.id,
           });
           await this.emitEvent('tool_completed', {
@@ -404,7 +442,9 @@ export class AgentLoop implements EventEmitter {
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
-            content: '',
+            // The model must know that the tool does not exist: an empty
+            // message tells it that the tool returned nothing.
+            content: `The tool failed: ${result.error}`,
             toolCallId: toolCall.id,
           });
           continue;
@@ -469,7 +509,9 @@ export class AgentLoop implements EventEmitter {
             this.task.messages.push({
               id: newMessageId(),
               role: 'tool',
-              content: 'Permission denied by user',
+              // The model must know that the call was refused: the next
+              // turn can ask again, or answer without the tool.
+              content: 'The tool failed: Permission denied by user',
               toolCallId: toolCall.id,
             });
             await this.emitEvent('tool_completed', {
@@ -554,7 +596,12 @@ export class AgentLoop implements EventEmitter {
         this.task.messages.push({
           id: newMessageId(),
           role: 'tool',
-          content: output,
+          // The model must see the failure of the tool: an empty message
+          // tells it that the tool returned nothing, and not that it
+          // failed. The failure is what the next turn is built on.
+          content: result.error
+            ? `The tool failed: ${result.error}${output ? `\n${output}` : ''}`
+            : output,
           toolCallId: toolCall.id,
         });
       }
@@ -599,6 +646,9 @@ export class AgentLoop implements EventEmitter {
 
     let content = '';
     let usage: { inputTokens: number; outputTokens: number } | undefined;
+    // The reason why the provider stopped the stream: a stream that was
+    // cut by the limit of the tokens is not a finished answer.
+    let stopReason: ModelResponse['stopReason'] | undefined;
     const pending = new Map<string, PendingToolCall>();
 
     // The provider stream is consumed through an explicit iterator so a
@@ -654,6 +704,9 @@ export class AgentLoop implements EventEmitter {
         case 'usage':
           usage = chunk.usage;
           break;
+        case 'stop_reason':
+          stopReason = chunk.stopReason;
+          break;
         case 'error':
           throw chunk.error;
       }
@@ -699,7 +752,11 @@ export class AgentLoop implements EventEmitter {
       content,
       toolCalls,
       usage,
-      stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
+      // The reason the provider gave is kept: a stream that was cut by
+      // the limit of the tokens is not a finished answer. When the
+      // provider did not say why it stopped, the calls of the answer
+      // tell.
+      stopReason: stopReason ?? (toolCalls.length > 0 ? 'tool_use' : 'end_turn'),
       model: this.model,
     };
   }

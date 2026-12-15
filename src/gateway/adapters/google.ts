@@ -12,6 +12,12 @@ import type {
   StreamChunk,
   ToolSchema,
 } from '../contracts.js';
+import {
+  parseJsonBody,
+  providerErrorFrom,
+  providerErrorFromStatus,
+  providerStreamError,
+} from '../errors.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -99,38 +105,44 @@ export class GoogleProvider implements Provider {
 
     const stream = await this.postStream(`/models/${model}:streamGenerateContent`, body);
 
-    for await (const chunk of stream) {
-      const candidate = chunk.candidates?.[0];
-      if (!candidate) continue;
+    try {
+      for await (const chunk of stream) {
+        const candidate = chunk.candidates?.[0];
+        if (!candidate) continue;
 
-      if (candidate.content?.parts) {
-        for (const part of candidate.content.parts) {
-          if (part.text) {
-            yield { type: 'content', text: part.text };
-          } else if (part.functionCall) {
+        if (candidate.content?.parts) {
+          for (const part of candidate.content.parts) {
+            if (part.text) {
+              yield { type: 'content', text: part.text };
+            } else if (part.functionCall) {
+              yield {
+                type: 'tool_call',
+                toolCall: {
+                  id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                  name: part.functionCall.name,
+                  arguments: part.functionCall.args ?? {},
+                },
+              };
+            }
+          }
+        }
+
+        if (candidate.finishReason) {
+          if (chunk.usageMetadata) {
             yield {
-              type: 'tool_call',
-              toolCall: {
-                id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                name: part.functionCall.name,
-                arguments: part.functionCall.args ?? {},
+              type: 'usage',
+              usage: {
+                inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
+                outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
               },
             };
           }
         }
       }
-
-      if (candidate.finishReason) {
-        if (chunk.usageMetadata) {
-          yield {
-            type: 'usage',
-            usage: {
-              inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-              outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-            },
-          };
-        }
-      }
+    } catch (error) {
+      // The connection can break in the middle of the answer: the failure
+      // is normalized like every other failure of the provider.
+      throw providerStreamError(this.name, error instanceof Error ? error : undefined);
     }
   }
 
@@ -211,8 +223,9 @@ export class GoogleProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}?key=${this.apiKey}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}?key=${this.apiKey}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -221,21 +234,29 @@ export class GoogleProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Google API error (${response.status}): ${errorText}`);
-      }
-
-      return await response.json();
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
+    }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    // The body of the answer is read outside of the failure of the
+    // transport: a body that is not valid JSON is a failure of the answer,
+    // and not a failure of the network.
+    return parseJsonBody(this.name, await this.readBody(response));
+  }
+
+  /** Read the body of an answer, with the failure of the transport. */
+  private async readBody(response: Response): Promise<string> {
+    try {
+      return await response.text();
+    } catch (error) {
+      throw providerErrorFrom(this.name, error);
     }
   }
 
@@ -246,8 +267,9 @@ export class GoogleProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}?key=${this.apiKey}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}?key=${this.apiKey}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -256,22 +278,18 @@ export class GoogleProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Google API error (${response.status}): ${errorText}`);
-      }
-
-      return this.parseSSEStream(response.body!);
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    return this.parseSSEStream(response.body!);
   }
 
   private async *parseSSEStream(body: ReadableStream): AsyncIterable<any> {

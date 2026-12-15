@@ -13,7 +13,13 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
-import { parseJsonObjectStrict } from './json.js';
+import {
+  parseJsonBody,
+  providerErrorFrom,
+  providerErrorFromStatus,
+  providerStreamError,
+} from '../errors.js';
+import { parseJsonObjectStrict } from '../json.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -123,69 +129,75 @@ export class AnthropicProvider implements Provider {
     let currentToolCall: { id: string; name: string; argumentsText: string } | null = null;
     let currentToolCallId: ToolCallId | null = null;
 
-    for await (const chunk of response) {
-      if (chunk.type === 'message_start') {
-        // Message started
-      } else if (chunk.type === 'content_block_start') {
-        if (chunk.content_block?.type === 'tool_use') {
-          currentToolCall = {
-            id: chunk.content_block.id ?? '',
-            name: chunk.content_block.name ?? '',
-            argumentsText: '',
-          };
-          currentToolCallId = chunk.content_block.id ?? '';
-        }
-      } else if (chunk.type === 'content_block_delta') {
-        if (chunk.delta?.type === 'text_delta' && chunk.delta.text) {
-          yield { type: 'content', text: chunk.delta.text };
-        } else if (chunk.delta?.type === 'input_json_delta' && chunk.delta.partial_json) {
-          if (currentToolCall) {
-            currentToolCall.argumentsText += chunk.delta.partial_json;
+    try {
+      for await (const chunk of response) {
+        if (chunk.type === 'message_start') {
+          // Message started
+        } else if (chunk.type === 'content_block_start') {
+          if (chunk.content_block?.type === 'tool_use') {
+            currentToolCall = {
+              id: chunk.content_block.id ?? '',
+              name: chunk.content_block.name ?? '',
+              argumentsText: '',
+            };
+            currentToolCallId = chunk.content_block.id ?? '';
           }
-        }
-      } else if (chunk.type === 'content_block_stop') {
-        if (currentToolCall && currentToolCallId) {
-          const name = currentToolCall.name ?? '';
-          const parsed = parseJsonObjectStrict(currentToolCall.argumentsText);
+        } else if (chunk.type === 'content_block_delta') {
+          if (chunk.delta?.type === 'text_delta' && chunk.delta.text) {
+            yield { type: 'content', text: chunk.delta.text };
+          } else if (chunk.delta?.type === 'input_json_delta' && chunk.delta.partial_json) {
+            if (currentToolCall) {
+              currentToolCall.argumentsText += chunk.delta.partial_json;
+            }
+          }
+        } else if (chunk.type === 'content_block_stop') {
+          if (currentToolCall && currentToolCallId) {
+            const name = currentToolCall.name ?? '';
+            const parsed = parseJsonObjectStrict(currentToolCall.argumentsText);
 
-          if (!parsed) {
-            // The arguments are not valid JSON: the call is refused by the
-            // runtime instead of running the tool with empty arguments.
+            if (!parsed) {
+              // The arguments are not valid JSON: the call is refused by the
+              // runtime instead of running the tool with empty arguments.
+              yield {
+                type: 'tool_call',
+                toolCall: {
+                  id: currentToolCallId,
+                  name,
+                  arguments: {},
+                  error: `Invalid tool arguments for '${name}': the streamed arguments are not valid JSON`,
+                },
+              };
+            } else {
+              yield {
+                type: 'tool_call',
+                toolCall: {
+                  id: currentToolCallId,
+                  name,
+                  arguments: parsed,
+                },
+              };
+            }
+            currentToolCall = null;
+            currentToolCallId = null;
+          }
+        } else if (chunk.type === 'message_delta') {
+          if (chunk.usage) {
             yield {
-              type: 'tool_call',
-              toolCall: {
-                id: currentToolCallId,
-                name,
-                arguments: {},
-                error: `Invalid tool arguments for '${name}': the streamed arguments are not valid JSON`,
-              },
-            };
-          } else {
-            yield {
-              type: 'tool_call',
-              toolCall: {
-                id: currentToolCallId,
-                name,
-                arguments: parsed,
+              type: 'usage',
+              usage: {
+                inputTokens: chunk.usage.input_tokens ?? 0,
+                outputTokens: chunk.usage.output_tokens ?? 0,
               },
             };
           }
-          currentToolCall = null;
-          currentToolCallId = null;
+        } else if (chunk.type === 'error') {
+          yield { type: 'error', error: new Error(chunk.error?.message ?? 'Unknown error') };
         }
-      } else if (chunk.type === 'message_delta') {
-        if (chunk.usage) {
-          yield {
-            type: 'usage',
-            usage: {
-              inputTokens: chunk.usage.input_tokens ?? 0,
-              outputTokens: chunk.usage.output_tokens ?? 0,
-            },
-          };
-        }
-      } else if (chunk.type === 'error') {
-        yield { type: 'error', error: new Error(chunk.error?.message ?? 'Unknown error') };
       }
+    } catch (error) {
+      // The connection can break in the middle of the answer: the failure
+      // is normalized like every other failure of the provider.
+      throw providerStreamError(this.name, error instanceof Error ? error : undefined);
     }
   }
 
@@ -256,8 +268,9 @@ export class AnthropicProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
           'x-api-key': this.apiKey,
@@ -268,21 +281,29 @@ export class AnthropicProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Anthropic API error (${response.status}): ${errorText}`);
-      }
-
-      return await response.json();
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
+    }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    // The body of the answer is read outside of the failure of the
+    // transport: a body that is not valid JSON is a failure of the answer,
+    // and not a failure of the network.
+    return parseJsonBody(this.name, await this.readBody(response));
+  }
+
+  /** Read the body of an answer, with the failure of the transport. */
+  private async readBody(response: Response): Promise<string> {
+    try {
+      return await response.text();
+    } catch (error) {
+      throw providerErrorFrom(this.name, error);
     }
   }
 
@@ -293,8 +314,9 @@ export class AnthropicProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
           'x-api-key': this.apiKey,
@@ -305,22 +327,18 @@ export class AnthropicProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw new Error(`Anthropic API error (${response.status}): ${errorText}`);
-      }
-
-      return this.parseSSEStream(response.body!);
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout');
-      }
-      throw error;
+      throw providerErrorFrom(this.name, error);
     }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    return this.parseSSEStream(response.body!);
   }
 
   private async *parseSSEStream(body: ReadableStream): AsyncIterable<any> {

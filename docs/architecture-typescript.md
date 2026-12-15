@@ -255,7 +255,8 @@ interface Provider {
   readonly name: string;
   capabilitiesFor(model: string): ProviderCapabilities;
   request(model: string, messages: Message[], tools: ToolSchema[]): Promise<ModelResponse>;
-  streamRequest(model: string, messages: Message[], tools: ToolSchema[]): AsyncIterable<StreamChunk>;
+  // Optional: a provider that does not implement it has no native stream.
+  streamRequest?(model: string, messages: Message[], tools: ToolSchema[]): AsyncIterable<StreamChunk>;
 }
 
 interface ProviderCapabilities {
@@ -293,6 +294,24 @@ class ProviderRegistry {
   list(): string[];
   createFromConfig(config: Config): Provider;
 }
+```
+
+### Failures of the providers (`src/gateway/errors.ts`)
+```typescript
+type ProviderErrorKind =
+  | "authentication" | "permission" | "rate_limit" | "timeout"
+  | "invalid_request" | "invalid_response" | "unavailable_model"
+  | "server" | "network" | "unknown";
+
+class ProviderError extends ChadError {
+  readonly provider: string;
+  readonly statusCode?: number;
+  readonly kind: ProviderErrorKind;
+}
+
+function providerErrorFromStatus(provider: string, status: number, detail: string): ProviderError;
+function providerErrorFrom(provider: string, error: unknown): ProviderError;
+function isRetryableProviderError(error: unknown): boolean;
 ```
 
 ## Configuration (`src/config/`)

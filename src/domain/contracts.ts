@@ -296,12 +296,32 @@ export class ConfigError extends ChadError {
   override readonly name = 'ConfigError';
 }
 
+/**
+ * The kinds of failure a provider can report.
+ *
+ * The kind is the same for every provider: the runtime and the interface
+ * decide what to do from it, and not from the text of a message, which
+ * every provider writes in its own way.
+ */
+export type ProviderErrorKind =
+  | 'authentication'
+  | 'permission'
+  | 'rate_limit'
+  | 'timeout'
+  | 'invalid_request'
+  | 'invalid_response'
+  | 'unavailable_model'
+  | 'server'
+  | 'network'
+  | 'unknown';
+
 export class ProviderError extends ChadError {
   constructor(
     message: string,
     public readonly provider: ProviderName,
     public readonly statusCode?: number,
-    cause?: Error
+    cause?: Error,
+    public readonly kind: ProviderErrorKind = 'unknown'
   ) {
     super(message, 'PROVIDER_ERROR', cause);
     this.name = 'ProviderError';

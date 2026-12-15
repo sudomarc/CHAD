@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { Task } from '../src/domain/contracts.js';
+import { ProviderError, Task } from '../src/domain/contracts.js';
 import type { Message, ToolCallId, ToolResult } from '../src/domain/contracts.js';
 import type { RuntimeEvent } from '../src/domain/events.js';
 import type { ModelResponse, Provider, StreamChunk, ToolSchema } from '../src/gateway/contracts.js';
@@ -83,6 +83,128 @@ class ScriptedProvider implements Provider {
     for (const toolCall of next.toolCalls) {
       yield { type: 'tool_call', toolCall };
     }
+  }
+}
+
+/** Provider that has no native stream: it only answers with a response. */
+class CompletedResponseProvider implements Provider {
+  readonly name = 'completed';
+
+  constructor(private readonly script: ModelResponse[]) {}
+
+  capabilitiesFor() {
+    return {
+      model: 'scripted-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(_model: string, messages: readonly Message[], _tools: readonly ToolSchema[]) {
+    this.calls.push([...messages]);
+    const next = this.script.shift();
+    if (!next) {
+      throw new Error('CompletedResponseProvider ran out of responses');
+    }
+    return next;
+  }
+
+  readonly calls: Message[][] = [];
+}
+
+/** Provider that cannot call tools: it declares it. */
+class NoToolCallingProvider implements Provider {
+  readonly name = 'no-tools';
+  readonly receivedTools: ToolSchema[][] = [];
+
+  capabilitiesFor() {
+    return {
+      model: 'no-tools-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: false,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(
+    _model: string,
+    _messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
+    this.receivedTools.push([...tools]);
+    return {
+      content: 'plain answer',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'no-tools-model',
+    };
+  }
+}
+
+/**
+ * Provider that declares that it cannot stream, although it has the
+ * method: the runtime must believe the declaration.
+ */
+class DeclaresNoStreamingProvider implements Provider {
+  readonly name = 'no-streaming';
+  requests = 0;
+
+  capabilitiesFor() {
+    return {
+      model: 'no-streaming-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    this.requests++;
+    return {
+      content: 'plain answer',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'no-streaming-model',
+    };
+  }
+
+  async *streamRequest(): AsyncIterable<StreamChunk> {
+    yield { type: 'content', text: 'a chunk the provider did not announce' };
+  }
+}
+
+/** Provider that fails with a normalized failure. */
+class FailingProvider implements Provider {
+  readonly name = 'failing';
+
+  capabilitiesFor() {
+    return {
+      model: 'failing-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    throw new ProviderError('the key was refused', 'failing', 401, undefined, 'authentication');
   }
 }
 
@@ -206,6 +328,36 @@ class StalledProvider implements Provider {
     await new Promise(() => {
       // Never resolves: the provider stalls after the request.
     });
+  }
+}
+
+/** Provider whose completed answer never comes. */
+class StalledCompletedProvider implements Provider {
+  readonly name = 'stalled-completed';
+
+  capabilitiesFor() {
+    return {
+      model: 'stalled-completed-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    await new Promise(() => {
+      // Never resolves: the provider never answers.
+    });
+    return {
+      content: 'unused',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'stalled-completed-model',
+    };
   }
 }
 
@@ -359,6 +511,125 @@ describe('AgentLoop streaming', () => {
 
     expect(report.outcome).toBe('completed');
     expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+  });
+
+  it('does not simulate a stream for a provider that has none', async () => {
+    const events: RuntimeEvent[] = [];
+    // The provider has no native stream: the runtime must ask for a
+    // completed response, and must not split it into chunks that the
+    // provider never sent.
+    const provider = new CompletedResponseProvider([response('plain answer')]);
+    const task = new Task('task-no-stream', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+
+    const assistant = task.messages.find((message) => message.role === 'assistant');
+    expect(assistant?.content).toBe('plain answer');
+  });
+});
+
+describe('AgentLoop capabilities', () => {
+  it('does not send tools to a provider that cannot call them', async () => {
+    // The provider declares that it cannot call tools: the runtime must
+    // not assume that it can, and must send no tool schema.
+    const provider = new NoToolCallingProvider();
+    const task = new Task('task-no-tools', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'no-tools-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(provider.receivedTools).toHaveLength(1);
+    expect(provider.receivedTools[0]).toEqual([]);
+  });
+
+  it('believes a provider that declares that it cannot stream', async () => {
+    const events: RuntimeEvent[] = [];
+    // The provider has the method, but it declares that it cannot stream:
+    // the runtime asks it for a completed response.
+    const provider = new DeclaresNoStreamingProvider();
+    const task = new Task('task-declared-no-stream', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'no-streaming-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('completed');
+    expect(provider.requests).toBe(1);
+    expect(events.some((event) => event.type === 'model_stream_chunk')).toBe(false);
+  });
+
+  it('reports the kind of a failure of the provider', async () => {
+    // The kind is the same for every provider: the report tells a refused
+    // key from a rate limit without reading the message of the provider.
+    const events: RuntimeEvent[] = [];
+    const task = new Task('task-provider-failure', 'say hello');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new FailingProvider(),
+      registry: createRegistry(),
+      model: 'failing-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('failed');
+    expect(report.error).toContain('authentication');
+
+    const response = events.find((event) => event.type === 'model_response_received');
+    expect(response?.payload.error).toContain('authentication');
   });
 });
 
@@ -709,6 +980,32 @@ describe('AgentLoop tool events', () => {
 
     const report = await running;
     expect(report.outcome).toBe('cancelled');
+  });
+
+  it('stops waiting for a completed answer once the task is cancelled', async () => {
+    // The provider has no stream: the request of a completed answer must
+    // be raced against the cancellation too.
+    const task = new Task('task-stalled-completed', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new StalledCompletedProvider(),
+      registry: createRegistry(),
+      model: 'stalled-completed-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+    });
+
+    const running = loop.run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    loop.cancel();
+
+    const report = await running;
+    // The run is cancelled, and it is not a failure of the provider.
+    expect(report.outcome).toBe('cancelled');
+    expect(report.error).not.toMatch(/Provider error/);
   });
 
   it('does not run a tool that was announced before the cancellation', async () => {

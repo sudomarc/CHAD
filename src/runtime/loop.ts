@@ -14,7 +14,7 @@ import type {
   ToolCallId,
   ToolResult,
 } from '../domain/contracts.js';
-import { newMessageId } from '../domain/contracts.js';
+import { CancellationError, ProviderError, newMessageId } from '../domain/contracts.js';
 import type {
   EventEmitter,
   EventSink,
@@ -23,8 +23,14 @@ import type {
   RuntimeEventType,
 } from '../domain/events.js';
 import { EventBus } from '../domain/events.js';
-import { parseJsonObjectStrict } from '../gateway/adapters/json.js';
-import type { ModelResponse, Provider, StreamChunk } from '../gateway/contracts.js';
+import type {
+  ModelResponse,
+  Provider,
+  ProviderCapabilities,
+  StreamChunk,
+  ToolSchema,
+} from '../gateway/contracts.js';
+import { parseJsonObjectStrict } from '../gateway/json.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
 import type { ToolRegistry } from './tools/base.js';
 
@@ -216,28 +222,43 @@ export class AgentLoop implements EventEmitter {
 
       // DECIDE: Request from provider
       this.requests++;
+      // The tools that are sent are the tools of the registry, when the
+      // provider declares that it can call them.
+      const capabilities = this.provider.capabilitiesFor(this.model);
       await this.emitEvent('model_request_started', {
         request: this.requests,
         model: this.model,
         provider: this.provider.name,
         messagesCount: messages.length,
-        toolsCount: this.registry.schemas().length,
+        toolsCount: capabilities.toolCalling ? this.registry.schemas().length : 0,
       });
 
       let response: ModelResponse;
       try {
-        response = await this.requestModel(messages);
+        response = await this.requestModel(messages, capabilities);
       } catch (error) {
+        if (error instanceof CancellationError || this.cancelled) {
+          // The task was cancelled while the provider was answering: it is
+          // not a failure of the provider.
+          this.task.transition('cancelled');
+          return this.finish('cancelled', 'Cancelled');
+        }
+
+        const message = error instanceof Error ? error.message : String(error);
+        // The kind of the failure is the same for every provider: it tells
+        // a refused key from a rate limit without reading the message.
+        const kind = error instanceof ProviderError ? error.kind : undefined;
+
         await this.emitEvent('model_response_received', {
           request: this.requests,
           toolCalls: 0,
           contentLength: 0,
-          error: error instanceof Error ? error.message : String(error),
+          error: kind ? `${kind}: ${message}` : message,
         });
         this.task.transition('failed');
         return this.finish(
           'failed',
-          `Provider error: ${error instanceof Error ? error.message : String(error)}`
+          kind ? `Provider error (${kind}): ${message}` : `Provider error: ${message}`
         );
       }
 
@@ -532,13 +553,22 @@ export class AgentLoop implements EventEmitter {
    * Request the model, using the provider streaming API when enabled and
    * available. Streamed content is forwarded as `model_stream_chunk` events
    * so clients (TUI, CLI) can render tokens as they arrive.
+   *
+   * The capabilities of the provider are read before the request: a
+   * provider that does not declare that it can call tools receives no tool
+   * schema, and a provider that does not declare that it can stream is
+   * asked for a completed response. The runtime never assumes a capability
+   * that the provider did not announce.
    */
-  private async requestModel(messages: readonly Message[]): Promise<ModelResponse> {
-    const tools = this.registry.schemas();
-    const streamRequest = this.provider.streamRequest;
+  private async requestModel(
+    messages: readonly Message[],
+    capabilities: ProviderCapabilities
+  ): Promise<ModelResponse> {
+    const tools = capabilities.toolCalling ? this.registry.schemas() : [];
+    const streamRequest = capabilities.streaming ? this.provider.streamRequest : undefined;
 
     if (!this.options.streaming || typeof streamRequest !== 'function') {
-      return this.provider.request(this.model, messages, tools);
+      return this.requestCompleted(messages, tools);
     }
 
     let content = '';
@@ -646,6 +676,51 @@ export class AgentLoop implements EventEmitter {
       stopReason: toolCalls.length > 0 ? 'tool_use' : 'end_turn',
       model: this.model,
     };
+  }
+
+  /**
+   * Ask the provider for a completed response.
+   *
+   * The request is raced against the cancellation signal: a provider that
+   * never answers must not keep the task running. The failure of the
+   * provider is reported, never swallowed.
+   */
+  private async requestCompleted(
+    messages: readonly Message[],
+    tools: readonly ToolSchema[]
+  ): Promise<ModelResponse> {
+    if (this.cancelled) {
+      throw new CancellationError('Cancelled');
+    }
+
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new CancellationError('Cancelled'));
+      if (this.abortController.signal.aborted) {
+        onAbort();
+        return;
+      }
+      this.abortController.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    // The rejection is handled here, so a request that fails after the
+    // task was cancelled does not become an unhandled rejection.
+    const requestPromise = this.provider.request(this.model, messages, tools).then(
+      (response) => ({ response }),
+      (error: unknown) => ({ error })
+    );
+
+    try {
+      const outcome = await Promise.race([requestPromise, abortPromise]);
+      if ('error' in outcome) {
+        throw outcome.error;
+      }
+      return outcome.response;
+    } finally {
+      if (onAbort) {
+        this.abortController.signal.removeEventListener('abort', onAbort);
+      }
+    }
   }
 
   /**

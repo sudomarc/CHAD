@@ -22,7 +22,7 @@ import type {
   RuntimeEventMap,
   RuntimeEventType,
 } from '../domain/events.js';
-import { EventBus } from '../domain/events.js';
+import { EventBus, createRuntimeEvent } from '../domain/events.js';
 import type {
   ModelResponse,
   Provider,
@@ -1023,11 +1023,10 @@ export class AgentLoop implements EventEmitter {
     type: T,
     payload: RuntimeEventMap[T]
   ): Promise<void> {
-    await this.emit({
-      type,
-      timestamp: new Date(),
-      payload,
-    } as RuntimeEvent);
+    // The payload is checked against the schema of the event: an event
+    // of the wrong shape is refused here, and not in the client that
+    // receives it.
+    await this.emit(createRuntimeEvent(type, payload));
   }
 }
 

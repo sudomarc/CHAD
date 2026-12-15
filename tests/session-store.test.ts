@@ -106,7 +106,7 @@ describe('SessionStore tasks', () => {
     ]);
     expect(restored?.messages[3]?.toolCallId).toBe('call-1');
     expect(restored?.results).toEqual([
-      { toolCallId: 'call-1', name: 'read', output: 'file contents', id: expect.any(String) },
+      { toolCallId: 'call-1', name: 'read', output: 'file contents' },
     ]);
 
     expect(store.getLatestTask(sessionId)?.id).toBe(task.id);
@@ -310,7 +310,8 @@ describe('SessionStore redaction', () => {
       type: 'tool_completed',
       timestamp: new Date('2026-01-01T00:00:00.000Z'),
       payload: {
-        name: 'write',
+        tool: 'write',
+        toolCallId: 'call-1',
         ok: true,
         durationMs: 1,
         diff: { path: 'a.txt', before: 'the secret of the file', after: 'the secret too' },

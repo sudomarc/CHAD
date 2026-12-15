@@ -2,6 +2,7 @@
  * Anthropic Messages API adapter.
  */
 
+import { z } from 'zod';
 import type { Message, ToolCallId } from '../../domain/contracts.js';
 import { redact } from '../../security/redaction.js';
 import type {
@@ -21,6 +22,13 @@ import {
 } from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
 import { anthropicStopReason } from '../stop-reason.js';
+import {
+  describeIssues,
+  invalidResponse,
+  parseModelResponse,
+  parseProviderBody,
+  parseStreamChunk,
+} from '../validate.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -36,6 +44,69 @@ type AnthropicContentBlock =
       readonly input: Readonly<Record<string, unknown>>;
     }
   | { readonly type: 'tool_result'; readonly tool_use_id: string; readonly content: string };
+
+/**
+ * The shape of the answer of the Anthropic Messages API.
+ *
+ * The shape belongs to the provider, and not to the domain: it is parsed
+ * before the answer becomes the contract of the domain.
+ */
+const AnthropicResponseSchema = z.object({
+  content: z
+    .array(
+      z.object({
+        type: z.string(),
+        text: z.string().optional(),
+        id: z.string().optional(),
+        name: z.string().optional(),
+        input: z.record(z.string(), z.unknown()).optional(),
+      })
+    )
+    .optional(),
+  stop_reason: z.string().nullable().optional(),
+  usage: z
+    .object({
+      input_tokens: z.number().optional(),
+      output_tokens: z.number().optional(),
+    })
+    .optional(),
+});
+
+/**
+ * The shape of an event of the stream of the Anthropic Messages API.
+ *
+ * The shape belongs to the provider, and not to the domain: it is checked
+ * before the event is read field by field.
+ */
+const AnthropicStreamEventSchema = z.object({
+  type: z.string(),
+  content_block: z
+    .object({
+      type: z.string().optional(),
+      id: z.string().optional(),
+      name: z.string().optional(),
+    })
+    .optional(),
+  delta: z
+    .object({
+      type: z.string().optional(),
+      text: z.string().optional(),
+      partial_json: z.string().optional(),
+      stop_reason: z.string().optional(),
+    })
+    .optional(),
+  usage: z
+    .object({
+      input_tokens: z.number().optional(),
+      output_tokens: z.number().optional(),
+    })
+    .optional(),
+  error: z
+    .object({
+      message: z.string().optional(),
+    })
+    .optional(),
+});
 
 interface AnthropicMessage {
   readonly role: 'user' | 'assistant';
@@ -131,7 +202,11 @@ export class AnthropicProvider implements Provider {
     let currentToolCallId: ToolCallId | null = null;
 
     try {
-      for await (const chunk of response) {
+      for await (const raw of response) {
+        // The event is checked with the shape of the provider before it is
+        // read field by field: an event of another shape is refused.
+        const chunk = parseProviderBody(this.name, AnthropicStreamEventSchema, raw);
+
         if (chunk.type === 'message_start') {
           // Message started
         } else if (chunk.type === 'content_block_start') {
@@ -145,7 +220,7 @@ export class AnthropicProvider implements Provider {
           }
         } else if (chunk.type === 'content_block_delta') {
           if (chunk.delta?.type === 'text_delta' && chunk.delta.text) {
-            yield { type: 'content', text: chunk.delta.text };
+            yield parseStreamChunk(this.name, { type: 'content', text: chunk.delta.text });
           } else if (chunk.delta?.type === 'input_json_delta' && chunk.delta.partial_json) {
             if (currentToolCall) {
               currentToolCall.argumentsText += chunk.delta.partial_json;
@@ -159,7 +234,7 @@ export class AnthropicProvider implements Provider {
             if (!parsed) {
               // The arguments are not valid JSON: the call is refused by the
               // runtime instead of running the tool with empty arguments.
-              yield {
+              yield parseStreamChunk(this.name, {
                 type: 'tool_call',
                 toolCall: {
                   id: currentToolCallId,
@@ -167,16 +242,16 @@ export class AnthropicProvider implements Provider {
                   arguments: {},
                   error: `Invalid tool arguments for '${name}': the streamed arguments are not valid JSON`,
                 },
-              };
+              });
             } else {
-              yield {
+              yield parseStreamChunk(this.name, {
                 type: 'tool_call',
                 toolCall: {
                   id: currentToolCallId,
                   name,
                   arguments: parsed,
                 },
-              };
+              });
             }
             currentToolCall = null;
             currentToolCallId = null;
@@ -187,20 +262,26 @@ export class AnthropicProvider implements Provider {
           // finished answer.
           const stopReason = chunk.delta?.stop_reason;
           if (stopReason) {
-            yield { type: 'stop_reason', stopReason: anthropicStopReason(stopReason) };
+            yield parseStreamChunk(this.name, {
+              type: 'stop_reason',
+              stopReason: anthropicStopReason(stopReason),
+            });
           }
 
           if (chunk.usage) {
-            yield {
+            yield parseStreamChunk(this.name, {
               type: 'usage',
               usage: {
                 inputTokens: chunk.usage.input_tokens ?? 0,
                 outputTokens: chunk.usage.output_tokens ?? 0,
               },
-            };
+            });
           }
         } else if (chunk.type === 'error') {
-          yield { type: 'error', error: new Error(chunk.error?.message ?? 'Unknown error') };
+          yield parseStreamChunk(this.name, {
+            type: 'error',
+            error: new Error(chunk.error?.message ?? 'Unknown error'),
+          });
         }
       }
     } catch (error) {
@@ -381,11 +462,19 @@ export class AnthropicProvider implements Provider {
     }
   }
 
-  private parseResponse(response: any, model: string): ModelResponse {
+  private parseResponse(response: unknown, model: string): ModelResponse {
+    // The shape of the answer belongs to the provider: it is parsed
+    // before it becomes the contract of the domain. An answer that does
+    // not match the shape is refused.
+    const body = AnthropicResponseSchema.safeParse(response);
+    if (!body.success) {
+      throw invalidResponse(this.name, describeIssues(body.error));
+    }
+
     let content = '';
     const toolCalls: ToolCall[] = [];
 
-    for (const block of response.content ?? []) {
+    for (const block of body.data.content ?? []) {
       if (block.type === 'text') {
         content += block.text ?? '';
       } else if (block.type === 'tool_use') {
@@ -397,19 +486,19 @@ export class AnthropicProvider implements Provider {
       }
     }
 
-    const stopReason = anthropicStopReason(response.stop_reason ?? '');
+    const stopReason = anthropicStopReason(body.data.stop_reason ?? '');
 
-    return {
+    return parseModelResponse(this.name, {
       content,
       toolCalls,
-      usage: response.usage
+      usage: body.data.usage
         ? {
-            inputTokens: response.usage.input_tokens ?? 0,
-            outputTokens: response.usage.output_tokens ?? 0,
+            inputTokens: body.data.usage.input_tokens ?? 0,
+            outputTokens: body.data.usage.output_tokens ?? 0,
           }
         : undefined,
       stopReason,
-      model: model as any,
-    };
+      model,
+    });
   }
 }

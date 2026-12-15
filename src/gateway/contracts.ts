@@ -1,88 +1,76 @@
 /**
  * Provider-neutral model gateway contracts.
  * The runtime consumes these contracts; provider adapters implement them.
+ *
+ * The schemas of the contracts are the source of the types: they live in
+ * the domain, and the types are derived from them. An answer that does not
+ * match its schema is refused where it enters, and not three layers later.
  */
 
-import type {
-  Message,
-  ModelName,
-  ProviderName,
-  ToolCall,
-  ToolCallId,
-} from '../domain/contracts.js';
+import { z } from 'zod';
+import type { Message, ModelName, ProviderName } from '../domain/contracts.js';
+import type { ModelResponse, ProviderCapabilities, ToolSchema } from '../domain/schemas.js';
+import { PartialToolCallSchema, ToolCallIdSchema, ToolCallSchema } from '../domain/schemas.js';
 
 export type { ProviderName, ModelName, ToolCall } from '../domain/contracts.js';
 
-// ============================================================================
-// Provider Capabilities
-// ============================================================================
+export type {
+  ModelRequest,
+  ModelResponse,
+  ProviderCapabilities,
+  StopReason,
+  ToolSchema,
+  Usage,
+} from '../domain/schemas.js';
 
-export interface ProviderCapabilities {
-  readonly model: ModelName;
-  readonly provider: ProviderName;
-  readonly streaming: boolean;
-  readonly toolCalling: boolean;
-  readonly vision: boolean;
-  readonly structuredOutput: boolean;
-  readonly maxTokens: number;
-  readonly contextWindow: number;
-}
-
-// ============================================================================
-// Model Response
-// ============================================================================
-
-export interface ModelResponse {
-  readonly content: string;
-  readonly toolCalls: readonly ToolCall[];
-  readonly usage?: {
-    readonly inputTokens: number;
-    readonly outputTokens: number;
-  };
-  readonly stopReason: 'end_turn' | 'max_tokens' | 'tool_use' | 'error';
-  readonly model: ModelName;
-}
+export {
+  ModelRequestSchema,
+  ModelResponseSchema,
+  ProviderCapabilitiesSchema,
+  StopReasonSchema,
+  ToolSchemaSchema,
+  UsageSchema,
+} from '../domain/schemas.js';
 
 // ============================================================================
 // Streaming Chunks
 // ============================================================================
 
-export type StreamChunk =
-  | { readonly type: 'content'; readonly text: string }
-  | { readonly type: 'tool_call'; readonly toolCall: ToolCall }
-  | {
-      readonly type: 'tool_call_delta';
-      readonly toolCallId: ToolCallId;
-      readonly partial: Partial<ToolCall>;
-      /** Raw (possibly incomplete) JSON fragment appended to the tool arguments. */
-      readonly argumentsDelta?: string;
-    }
-  | {
-      readonly type: 'usage';
-      readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
-    }
-  | {
-      /**
-       * The reason why the provider stopped the stream.
-       *
-       * A stream that ends because the model reached the limit of its
-       * tokens is not a finished answer: the runtime must know, or it
-       * reports a truncated answer as a success.
-       */
-      readonly type: 'stop_reason';
-      readonly stopReason: ModelResponse['stopReason'];
-    }
-  | { readonly type: 'error'; readonly error: Error };
+/**
+ * A chunk of a stream.
+ *
+ * The schema is the source of the type: a chunk that does not match it is
+ * refused at the boundary of the provider.
+ */
+export const StreamChunkSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('content'), text: z.string() }),
+  z.object({ type: z.literal('tool_call'), toolCall: ToolCallSchema }),
+  z.object({
+    type: z.literal('tool_call_delta'),
+    toolCallId: ToolCallIdSchema,
+    partial: PartialToolCallSchema,
+    /** Raw (possibly incomplete) JSON fragment appended to the tool arguments. */
+    argumentsDelta: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('usage'),
+    usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
+  }),
+  z.object({
+    /**
+     * The reason why the provider stopped the stream.
+     *
+     * A stream that ends because the model reached the limit of its
+     * tokens is not a finished answer: the runtime must know, or it
+     * reports a truncated answer as a success.
+     */
+    type: z.literal('stop_reason'),
+    stopReason: z.enum(['end_turn', 'max_tokens', 'tool_use', 'error']),
+  }),
+  z.object({ type: z.literal('error'), error: z.instanceof(Error) }),
+]);
 
-// ============================================================================
-// Tool Schema (for provider requests)
-// ============================================================================
-
-export interface ToolSchema {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: Readonly<Record<string, unknown>>;
-}
+export type StreamChunk = z.infer<typeof StreamChunkSchema>;
 
 // ============================================================================
 // Provider Protocol

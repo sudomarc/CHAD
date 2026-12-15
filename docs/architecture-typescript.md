@@ -172,6 +172,50 @@ interface ActionPerformed {
 }
 ```
 
+## The validation of the contracts (`src/domain/schemas.ts`)
+
+The types of the domain exist at compile time only. The data that comes
+from the outside — the answer of a provider, a row of the persistence, an
+event — is parsed with a schema, and a value that does not match is
+refused where it enters.
+
+**The schemas are the source of the types.** Every contract of the domain
+has a schema in `src/domain/schemas.ts`, and the TypeScript types are
+derived from them:
+
+```typescript
+export const ToolResultSchema = z.object({
+  toolCallId: ToolCallIdSchema,
+  name: z.string(),
+  output: z.string().optional(),
+  error: z.string().optional(),
+  diff: ToolDiffSchema.optional(),
+}).readonly();
+
+export type ToolResult = z.infer<typeof ToolResultSchema>;
+```
+
+`src/domain/contracts.ts` re-exports the types, so that the application
+imports them from one place. The two cannot drift: a change of the schema
+changes the type.
+
+**The boundaries.**
+
+| Boundary | What is parsed | What a malformed value causes |
+| --- | --- | --- |
+| The answer of a provider | The shape of the provider, then the contract of the domain | `ProviderError` of the kind `invalid_response` |
+| The fragment of a stream | The shape of the provider, then the chunk of the contract | `ProviderError` of the kind `invalid_response` |
+| The row of the persistence | The schema of the record | `CorruptedRecordError`, reported when it is read |
+| The event | The schema of the payload of the event | `InvalidEventError`, refused where it is built |
+
+The shape of a provider belongs to its adapter
+(`src/gateway/adapters/openai-shape.ts`, and the shapes of Anthropic and
+Google in their own adapter): the contracts of the domain hold no
+provider-specific HTTP object.
+
+The failure of a malformed answer is not retried: the same answer would be
+read the same way.
+
 ## Runtime Events (`src/domain/events.ts`)
 
 ```typescript
@@ -205,6 +249,11 @@ interface TaskFinishedPayload { report: TaskReport; }
 interface TaskFailedPayload { error: string; }
 interface TaskCancelledPayload { reason: string; }
 ```
+
+Every payload has a schema, and the type of the payload is derived from
+it. `createRuntimeEvent()` builds an event and checks its payload: an
+event of the wrong shape is refused where it is built, and not in the
+client that receives it.
 
 ## Tool System (`src/runtime/tools/`)
 

@@ -4,21 +4,26 @@
 
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { Task } from '../../domain/contracts.js';
+import type { z } from 'zod';
+import { ChadError, Task } from '../../domain/contracts.js';
 import type {
   Message,
-  MessageId,
   ModelName,
   ProviderName,
-  Role,
   SessionId,
   TaskId,
   TaskStatus,
   ToolCall,
-  ToolCallId,
   ToolResult,
 } from '../../domain/contracts.js';
 import type { RuntimeEvent } from '../../domain/events.js';
+import { parseRuntimeEvent } from '../../domain/events.js';
+import {
+  MessageSchema,
+  TaskRecordSchema,
+  ToolResultSchema,
+  describeIssues,
+} from '../../domain/schemas.js';
 import { redactSecrets, redactValue } from '../../security/redaction.js';
 import { type SqliteDatabase, openSqliteDatabase } from './sqlite.js';
 
@@ -126,6 +131,37 @@ function parseStoredToolCalls(value: string | null): ToolCall[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * A record of the persistence that does not match its schema.
+ *
+ * A corrupted record is reported when it is read: it does not reach the
+ * runtime as a cast, and the failure appears where its cause is.
+ */
+export class CorruptedRecordError extends ChadError {
+  constructor(message: string, cause?: Error) {
+    super(message, 'CORRUPTED_RECORD', cause);
+    this.name = 'CorruptedRecordError';
+  }
+
+  override readonly name = 'CorruptedRecordError';
+}
+
+/**
+ * Parse a record that comes back from the persistence.
+ *
+ * The record is parsed with the schema of its contract: a value that does
+ * not match is reported, and not cast.
+ */
+function parseRecord<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new CorruptedRecordError(
+      `The record ${what} is corrupted: ${describeIssues(parsed.error)}`
+    );
+  }
+  return parsed.data;
 }
 
 // ============================================================================
@@ -370,8 +406,23 @@ export class SessionStore {
 
     const createdAt = parseIso(row.created_at);
     const updatedAt = parseIso(row.updated_at);
-    const task = new Task(row.id as TaskId, row.description, createdAt, updatedAt);
-    task.status = row.status as TaskStatus;
+
+    // The row is parsed with the schema of the task: a corrupted record
+    // is reported, and it does not reach the runtime as a cast.
+    const record = parseRecord(
+      TaskRecordSchema,
+      {
+        id: row.id,
+        description: row.description,
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      },
+      `of the task ${row.id}`
+    );
+
+    const task = new Task(record.id, record.description, createdAt, updatedAt);
+    task.status = record.status;
     task.error = row.error ?? undefined;
     task.provider = row.provider as ProviderName | undefined;
     task.model = row.model as ModelName | undefined;
@@ -404,11 +455,33 @@ export class SessionStore {
       payload: string;
     }>;
 
-    return rows.map((row) => ({
-      type: row.type as RuntimeEvent['type'],
-      timestamp: parseIso(row.timestamp),
-      payload: JSON.parse(row.payload),
-    }));
+    // Each row is parsed with the schema of its event: a corrupted event
+    // is reported, and it does not reach the client as a cast.
+    return rows.map((row) => {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(row.payload);
+      } catch {
+        throw new CorruptedRecordError(
+          `The event ${row.id} of the task ${taskId} is corrupted: the payload is not valid JSON`
+        );
+      }
+
+      try {
+        return parseRuntimeEvent({
+          type: row.type,
+          timestamp: parseIso(row.timestamp),
+          payload,
+        });
+      } catch (error) {
+        throw new CorruptedRecordError(
+          `The event ${row.id} of the task ${taskId} is corrupted: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          error instanceof Error ? error : undefined
+        );
+      }
+    });
   }
 
   // Messages
@@ -448,13 +521,19 @@ export class SessionStore {
       created_at: string;
     }>;
 
-    return rows.map((row) => ({
-      id: row.message_id as MessageId,
-      role: row.role as Role,
-      content: row.content,
-      toolCalls: parseStoredToolCalls(row.tool_calls),
-      toolCallId: row.tool_call_id as ToolCallId | undefined,
-    }));
+    return rows.map((row) =>
+      parseRecord(
+        MessageSchema,
+        {
+          id: row.message_id,
+          role: row.role,
+          content: row.content,
+          toolCalls: parseStoredToolCalls(row.tool_calls),
+          toolCallId: row.tool_call_id ?? undefined,
+        },
+        `of the message ${row.id} of the task ${taskId}`
+      )
+    );
   }
 
   // Tool Results
@@ -489,13 +568,18 @@ export class SessionStore {
       created_at: string;
     }>;
 
-    return rows.map((row) => ({
-      toolCallId: row.tool_call_id as ToolCallId,
-      name: row.name,
-      output: row.output ?? undefined,
-      error: row.error ?? undefined,
-      id: `res-${row.id}`,
-    }));
+    return rows.map((row) =>
+      parseRecord(
+        ToolResultSchema,
+        {
+          toolCallId: row.tool_call_id,
+          name: row.name,
+          output: row.output ?? undefined,
+          error: row.error ?? undefined,
+        },
+        `of the result ${row.id} of the task ${taskId}`
+      )
+    );
   }
 
   // Lifecycle

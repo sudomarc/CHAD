@@ -21,6 +21,14 @@ import {
 } from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
 import { openAiStopReason } from '../stop-reason.js';
+import {
+  describeIssues,
+  invalidResponse,
+  parseModelResponse,
+  parseProviderBody,
+  parseStreamChunk,
+} from '../validate.js';
+import { OpenAIResponseSchema, OpenAIStreamChunkSchema } from './openai-shape.js';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 
@@ -109,12 +117,15 @@ export class OpenAIProvider implements Provider {
     const toolCallIds = new Map<number, string>();
 
     try {
-      for await (const chunk of stream) {
+      for await (const raw of stream) {
+        // The fragment is checked with the shape of the provider before it
+        // is read field by field: a fragment of another shape is refused.
+        const chunk = parseProviderBody(this.name, OpenAIStreamChunkSchema, raw);
         const choice = chunk.choices?.[0];
         if (!choice) continue;
 
         if (choice.delta?.content) {
-          yield { type: 'content', text: choice.delta.content };
+          yield parseStreamChunk(this.name, { type: 'content', text: choice.delta.content });
         }
 
         if (choice.delta?.tool_calls) {
@@ -132,12 +143,12 @@ export class OpenAIProvider implements Provider {
               continue;
             }
 
-            yield {
+            yield parseStreamChunk(this.name, {
               type: 'tool_call_delta',
               toolCallId: id,
               partial: name ? { name } : {},
               argumentsDelta,
-            };
+            });
           }
         }
 
@@ -145,19 +156,19 @@ export class OpenAIProvider implements Provider {
           // The reason why the stream ends is part of the answer: a
           // stream that was cut by the limit of the tokens is not a
           // finished answer.
-          yield {
+          yield parseStreamChunk(this.name, {
             type: 'stop_reason',
             stopReason: openAiStopReason(choice.finish_reason),
-          };
+          });
 
           if (chunk.usage) {
-            yield {
+            yield parseStreamChunk(this.name, {
               type: 'usage',
               usage: {
                 inputTokens: chunk.usage.prompt_tokens ?? 0,
                 outputTokens: chunk.usage.completion_tokens ?? 0,
               },
-            };
+            });
           }
         }
       }
@@ -306,51 +317,57 @@ export class OpenAIProvider implements Provider {
     }
   }
 
-  private parseResponse(response: any, model: string): ModelResponse {
-    const choice = response.choices?.[0];
+  private parseResponse(response: unknown, model: string): ModelResponse {
+    // The shape of the answer belongs to the provider: it is parsed
+    // before it becomes the contract of the domain. An answer that does
+    // not match the shape is refused.
+    const body = OpenAIResponseSchema.safeParse(response);
+    if (!body.success) {
+      throw invalidResponse(this.name, describeIssues(body.error));
+    }
+
+    const choice = body.data.choices?.[0];
     if (!choice) {
-      return { content: '', toolCalls: [], stopReason: 'error', model: model as any };
+      throw invalidResponse(this.name, 'the answer holds no choice');
     }
 
     const message = choice.message;
-    const content = message.content ?? '';
+    const content = message?.content ?? '';
     const toolCalls: ToolCall[] = [];
 
-    if (message.tool_calls) {
-      for (const tc of message.tool_calls) {
-        const parsed = parseJsonObjectStrict(tc.function.arguments);
-        if (!parsed) {
-          // The arguments are not valid JSON: the call is refused by the
-          // runtime instead of running the tool with empty arguments.
-          toolCalls.push({
-            id: tc.id,
-            name: tc.function.name,
-            arguments: {},
-            error: `Invalid tool arguments for '${tc.function.name}': the arguments are not valid JSON`,
-          });
-          continue;
-        }
+    for (const tc of message?.tool_calls ?? []) {
+      const parsed = parseJsonObjectStrict(tc.function.arguments);
+      if (!parsed) {
+        // The arguments are not valid JSON: the call is refused by the
+        // runtime instead of running the tool with empty arguments.
         toolCalls.push({
-          id: tc.id,
+          id: tc.id ?? '',
           name: tc.function.name,
-          arguments: parsed,
+          arguments: {},
+          error: `Invalid tool arguments for '${tc.function.name}': the arguments are not valid JSON`,
         });
+        continue;
       }
+      toolCalls.push({
+        id: tc.id ?? '',
+        name: tc.function.name,
+        arguments: parsed,
+      });
     }
 
     const stopReason = openAiStopReason(choice.finish_reason ?? '');
 
-    return {
+    return parseModelResponse(this.name, {
       content,
       toolCalls,
-      usage: response.usage
+      usage: body.data.usage
         ? {
-            inputTokens: response.usage.prompt_tokens ?? 0,
-            outputTokens: response.usage.completion_tokens ?? 0,
+            inputTokens: body.data.usage.prompt_tokens ?? 0,
+            outputTokens: body.data.usage.completion_tokens ?? 0,
           }
         : undefined,
       stopReason,
-      model: model as any,
-    };
+      model,
+    });
   }
 }

@@ -1,8 +1,14 @@
 /**
  * Runtime event types for the agent loop.
  * These events are emitted by the AgentLoop and consumed by the TUI, CLI, or other clients.
+ *
+ * The payloads have a schema, and the types are derived from it: an event
+ * that does not match its schema is refused where it is built, and not
+ * three layers later, in a place that has nothing to do with its cause.
  */
 
+import { z } from 'zod';
+import { ChadError } from './contracts.js';
 import type {
   ModelName,
   ProviderName,
@@ -10,8 +16,21 @@ import type {
   TaskReport,
   TaskStatus,
   ToolCallId,
-  ToolDiff,
 } from './contracts.js';
+import {
+  IterationCompletedPayloadSchema,
+  ModelRequestStartedPayloadSchema,
+  ModelResponseReceivedPayloadSchema,
+  ModelStreamChunkPayloadSchema,
+  PermissionRequiredPayloadSchema,
+  TaskCancelledPayloadSchema,
+  TaskFailedPayloadSchema,
+  TaskFinishedPayloadSchema,
+  ToolCompletedPayloadSchema,
+  ToolRequestedPayloadSchema,
+  UserMessageAcceptedPayloadSchema,
+  describeIssues,
+} from './schemas.js';
 
 // ============================================================================
 // Event Types
@@ -34,88 +53,17 @@ export type RuntimeEventType =
 // Payload Types
 // ============================================================================
 
-export interface UserMessageAcceptedPayload {
-  readonly task: string;
-  readonly taskId: TaskId;
-}
-
-export interface ModelRequestStartedPayload {
-  readonly request: number;
-  readonly model: ModelName;
-  readonly provider: ProviderName;
-  readonly messagesCount: number;
-  readonly toolsCount: number;
-}
-
-export interface ModelStreamChunkPayload {
-  readonly text: string;
-}
-
-export interface ModelResponseReceivedPayload {
-  readonly request: number;
-  readonly toolCalls: number;
-  readonly contentLength: number;
-  readonly content?: string;
-  readonly error?: string;
-  readonly usage?: {
-    readonly inputTokens: number;
-    readonly outputTokens: number;
-  };
-}
-
-export interface ToolRequestedPayload {
-  readonly tool: string;
-  readonly toolCallId: ToolCallId;
-  readonly arguments: Readonly<Record<string, unknown>>;
-}
-
-export interface PermissionRequiredPayload {
-  readonly tool: string;
-  readonly toolCallId: ToolCallId;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  readonly risk: 'read' | 'write' | 'execute' | 'dangerous';
-  /** `ask` waits for an interactive decision; `deny` is refused by policy. */
-  readonly decision: 'ask' | 'deny';
-}
-
-export interface ToolCompletedPayload {
-  readonly tool: string;
-  readonly toolCallId: ToolCallId;
-  readonly ok: boolean;
-  readonly error?: string;
-  /** Tool output, truncated to a preview length for transport. */
-  readonly output?: string;
-  /** Full length of the tool output, in characters. */
-  readonly outputLength?: number;
-  /** The change the tool made to a file, when it made one. */
-  readonly diff?: ToolDiff;
-  readonly durationMs: number;
-}
-
-export interface IterationCompletedPayload {
-  readonly iteration: number;
-  readonly toolCallsInIteration: number;
-  readonly remainingBudget: {
-    readonly iterations: number;
-    readonly requests: number;
-    readonly toolCalls: number;
-  };
-}
-
-export interface TaskFinishedPayload {
-  readonly report: TaskReport;
-}
-
-export interface TaskFailedPayload {
-  readonly taskId: TaskId;
-  readonly error: string;
-  readonly status: TaskStatus;
-}
-
-export interface TaskCancelledPayload {
-  readonly taskId: TaskId;
-  readonly reason: string;
-}
+export type UserMessageAcceptedPayload = z.infer<typeof UserMessageAcceptedPayloadSchema>;
+export type ModelRequestStartedPayload = z.infer<typeof ModelRequestStartedPayloadSchema>;
+export type ModelStreamChunkPayload = z.infer<typeof ModelStreamChunkPayloadSchema>;
+export type ModelResponseReceivedPayload = z.infer<typeof ModelResponseReceivedPayloadSchema>;
+export type ToolRequestedPayload = z.infer<typeof ToolRequestedPayloadSchema>;
+export type PermissionRequiredPayload = z.infer<typeof PermissionRequiredPayloadSchema>;
+export type ToolCompletedPayload = z.infer<typeof ToolCompletedPayloadSchema>;
+export type IterationCompletedPayload = z.infer<typeof IterationCompletedPayloadSchema>;
+export type TaskFinishedPayload = z.infer<typeof TaskFinishedPayloadSchema>;
+export type TaskFailedPayload = z.infer<typeof TaskFailedPayloadSchema>;
+export type TaskCancelledPayload = z.infer<typeof TaskCancelledPayloadSchema>;
 
 // ============================================================================
 // Event Map and Discriminated Union
@@ -136,16 +84,137 @@ export interface RuntimeEventMap {
 }
 
 /**
+ * The schema of the payload of every event.
+ *
+ * The map is the one of the events: a payload that does not match the
+ * schema of its event is refused.
+ */
+export const PAYLOAD_SCHEMAS = {
+  user_message_accepted: UserMessageAcceptedPayloadSchema,
+  model_request_started: ModelRequestStartedPayloadSchema,
+  model_stream_chunk: ModelStreamChunkPayloadSchema,
+  model_response_received: ModelResponseReceivedPayloadSchema,
+  tool_requested: ToolRequestedPayloadSchema,
+  permission_required: PermissionRequiredPayloadSchema,
+  tool_completed: ToolCompletedPayloadSchema,
+  iteration_completed: IterationCompletedPayloadSchema,
+  task_finished: TaskFinishedPayloadSchema,
+  task_failed: TaskFailedPayloadSchema,
+  task_cancelled: TaskCancelledPayloadSchema,
+} satisfies { [K in RuntimeEventType]: z.ZodType<RuntimeEventMap[K]> };
+
+/**
+ * The shape of a runtime event.
+ *
+ * The interface is the one of a single event; the union below is what the
+ * clients receive, and it narrows by switching on `type`.
+ */
+export interface RuntimeEventShape<T extends RuntimeEventType = RuntimeEventType> {
+  readonly type: T;
+  readonly timestamp: Date;
+  readonly payload: RuntimeEventMap[T];
+}
+
+/**
  * A runtime event. The default type parameter is the union of every event, so
  * `event.payload` is narrowed by switching on `event.type`.
  */
 export type RuntimeEvent<T extends RuntimeEventType = RuntimeEventType> = T extends RuntimeEventType
-  ? {
-      readonly type: T;
-      readonly timestamp: Date;
-      readonly payload: RuntimeEventMap[T];
-    }
+  ? RuntimeEventShape<T>
   : never;
+
+/**
+ * An event that does not match its schema.
+ *
+ * The event is refused where it is built: a client must not receive an
+ * event whose payload has the wrong shape.
+ */
+export class InvalidEventError extends ChadError {
+  constructor(
+    message: string,
+    public readonly eventType: RuntimeEventType
+  ) {
+    super(message, 'INVALID_EVENT');
+    this.name = 'InvalidEventError';
+  }
+
+  override readonly name = 'InvalidEventError';
+}
+
+/**
+ * Build an event, and check its payload.
+ *
+ * The payload is parsed with the schema of the event: a payload of the
+ * wrong shape is refused here, and not in the client that receives it.
+ */
+export function createRuntimeEvent<T extends RuntimeEventType>(
+  type: T,
+  payload: RuntimeEventMap[T],
+  timestamp: Date = new Date()
+): RuntimeEvent<T> {
+  const parsed = PAYLOAD_SCHEMAS[type].safeParse(payload);
+  if (!parsed.success) {
+    throw new InvalidEventError(
+      `The payload of the event '${type}' is invalid: ${describeIssues(parsed.error)}`,
+      type
+    );
+  }
+
+  return {
+    type,
+    timestamp,
+    payload: parsed.data as RuntimeEventMap[T],
+  } as RuntimeEventShape<T> as RuntimeEvent<T>;
+}
+
+/**
+ * Check an event that comes back from the persistence.
+ *
+ * A corrupted event is reported when it is read: it does not reach the
+ * client as a cast.
+ */
+export function parseRuntimeEvent(value: unknown): RuntimeEvent {
+  const event = z
+    .object({
+      type: z.enum([
+        'user_message_accepted',
+        'model_request_started',
+        'model_stream_chunk',
+        'model_response_received',
+        'tool_requested',
+        'permission_required',
+        'tool_completed',
+        'iteration_completed',
+        'task_finished',
+        'task_failed',
+        'task_cancelled',
+      ]),
+      timestamp: z.date(),
+      payload: z.unknown(),
+    })
+    .safeParse(value);
+
+  if (!event.success) {
+    throw new InvalidEventError(
+      `The event is invalid: ${describeIssues(event.error)}`,
+      'task_failed'
+    );
+  }
+
+  const payload = PAYLOAD_SCHEMAS[event.data.type].safeParse(event.data.payload);
+  if (!payload.success) {
+    throw new InvalidEventError(
+      `The payload of the event '${event.data.type}' is invalid: ${describeIssues(payload.error)}`,
+      event.data.type
+    );
+  }
+
+  return {
+    type: event.data.type,
+    timestamp: event.data.timestamp,
+    payload: payload.data,
+  } as RuntimeEvent;
+}
 
 // ============================================================================
 // Type Guards
@@ -211,15 +280,17 @@ export function isTaskCancelled(event: RuntimeEvent): event is RuntimeEvent<'tas
 // Event Factory Functions
 // ============================================================================
 
+/*
+ * Every factory goes through `createRuntimeEvent`: the payload is checked
+ * against the schema of the event, so a payload of the wrong shape is
+ * refused where the event is built.
+ */
+
 export function createUserMessageAccepted(
   task: string,
   taskId: TaskId
 ): RuntimeEvent<'user_message_accepted'> {
-  return {
-    type: 'user_message_accepted',
-    timestamp: new Date(),
-    payload: { task, taskId },
-  };
+  return createRuntimeEvent('user_message_accepted', { task, taskId });
 }
 
 export function createModelRequestStarted(
@@ -229,19 +300,17 @@ export function createModelRequestStarted(
   messagesCount: number,
   toolsCount: number
 ): RuntimeEvent<'model_request_started'> {
-  return {
-    type: 'model_request_started',
-    timestamp: new Date(),
-    payload: { request, model, provider, messagesCount, toolsCount },
-  };
+  return createRuntimeEvent('model_request_started', {
+    request,
+    model,
+    provider,
+    messagesCount,
+    toolsCount,
+  });
 }
 
 export function createModelStreamChunk(text: string): RuntimeEvent<'model_stream_chunk'> {
-  return {
-    type: 'model_stream_chunk',
-    timestamp: new Date(),
-    payload: { text },
-  };
+  return createRuntimeEvent('model_stream_chunk', { text });
 }
 
 export function createModelResponseReceived(
@@ -252,11 +321,14 @@ export function createModelResponseReceived(
   usage?: { inputTokens: number; outputTokens: number },
   content?: string
 ): RuntimeEvent<'model_response_received'> {
-  return {
-    type: 'model_response_received',
-    timestamp: new Date(),
-    payload: { request, toolCalls, contentLength, error, usage, content },
-  };
+  return createRuntimeEvent('model_response_received', {
+    request,
+    toolCalls,
+    contentLength,
+    error,
+    usage,
+    content,
+  });
 }
 
 export function createToolRequested(
@@ -264,11 +336,7 @@ export function createToolRequested(
   toolCallId: ToolCallId,
   arguments_: Readonly<Record<string, unknown>>
 ): RuntimeEvent<'tool_requested'> {
-  return {
-    type: 'tool_requested',
-    timestamp: new Date(),
-    payload: { tool, toolCallId, arguments: arguments_ },
-  };
+  return createRuntimeEvent('tool_requested', { tool, toolCallId, arguments: arguments_ });
 }
 
 export function createPermissionRequired(
@@ -278,11 +346,13 @@ export function createPermissionRequired(
   risk: 'read' | 'write' | 'execute' | 'dangerous',
   decision: 'ask' | 'deny' = 'ask'
 ): RuntimeEvent<'permission_required'> {
-  return {
-    type: 'permission_required',
-    timestamp: new Date(),
-    payload: { tool, toolCallId, arguments: arguments_, risk, decision },
-  };
+  return createRuntimeEvent('permission_required', {
+    tool,
+    toolCallId,
+    arguments: arguments_,
+    risk,
+    decision,
+  });
 }
 
 export function createToolCompleted(
@@ -294,11 +364,15 @@ export function createToolCompleted(
   output?: string,
   outputLength?: number
 ): RuntimeEvent<'tool_completed'> {
-  return {
-    type: 'tool_completed',
-    timestamp: new Date(),
-    payload: { tool, toolCallId, ok, error, output, outputLength, durationMs },
-  };
+  return createRuntimeEvent('tool_completed', {
+    tool,
+    toolCallId,
+    ok,
+    error,
+    output,
+    outputLength,
+    durationMs,
+  });
 }
 
 export function createIterationCompleted(
@@ -306,19 +380,15 @@ export function createIterationCompleted(
   toolCallsInIteration: number,
   remainingBudget: { iterations: number; requests: number; toolCalls: number }
 ): RuntimeEvent<'iteration_completed'> {
-  return {
-    type: 'iteration_completed',
-    timestamp: new Date(),
-    payload: { iteration, toolCallsInIteration, remainingBudget },
-  };
+  return createRuntimeEvent('iteration_completed', {
+    iteration,
+    toolCallsInIteration,
+    remainingBudget,
+  });
 }
 
 export function createTaskFinished(report: TaskReport): RuntimeEvent<'task_finished'> {
-  return {
-    type: 'task_finished',
-    timestamp: new Date(),
-    payload: { report },
-  };
+  return createRuntimeEvent('task_finished', { report });
 }
 
 export function createTaskFailed(
@@ -326,22 +396,14 @@ export function createTaskFailed(
   error: string,
   status: TaskStatus
 ): RuntimeEvent<'task_failed'> {
-  return {
-    type: 'task_failed',
-    timestamp: new Date(),
-    payload: { taskId, error, status },
-  };
+  return createRuntimeEvent('task_failed', { taskId, error, status });
 }
 
 export function createTaskCancelled(
   taskId: TaskId,
   reason: string
 ): RuntimeEvent<'task_cancelled'> {
-  return {
-    type: 'task_cancelled',
-    timestamp: new Date(),
-    payload: { taskId, reason },
-  };
+  return createRuntimeEvent('task_cancelled', { taskId, reason });
 }
 
 // ============================================================================

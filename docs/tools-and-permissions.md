@@ -30,6 +30,10 @@ Resolve paths canonically and reject traversal, symlink escapes, and paths outsi
 ## Shell execution
 Do not construct shell commands by concatenating untrusted strings. Prefer argument arrays and explicit working directories. If a shell is required, make the shell boundary explicit, bound output/runtime, and apply policy to the actual command.
 
+The command is an argument array, and the working directory is resolved through its symbolic links: a directory of the workspace cannot point outside of it. The output of the command is bounded — one mebibyte for stdout, and one for stderr — and the bytes that are not kept are counted, and the cut is reported. The exit code and the number of bytes that the command produced are part of the result.
+
+When the command is stopped — a timeout, a cancellation — the processes it started are stopped too: the tree is read from `/proc`, the children are killed before their parent, and a command that ignores `SIGTERM` is killed after two seconds. The command stays in the process group of CHAD, so that the terminal reaches it as well.
+
 ## Approval UX
 Approval requests must show the exact action, target paths/command, reason, and scope of authorization. A one-time approval must not silently become permanent permission.
 
@@ -44,3 +48,15 @@ The tool itself receives the real arguments, and so does the user who approves t
 
 ## Isolation
 A permission prompt is not a sandbox. Any sandbox claim must identify the OS mechanism, isolation boundary, network policy, filesystem policy, and tested limitations.
+
+### What CHAD actually isolates
+
+The default policy of the sandbox is **disabled**: the command runs as the user, with the rights of the user, in the process group of CHAD. The bounds are the bounds of the tool — the working directory inside the workspace, the time, the size of the output — and not an isolation of the operating system.
+
+When the policy is enabled, the command is started through `bwrap` (bubblewrap) on Linux: the network, the processes, the user, and the file system are separated, and the workspace is the only writable path. Two limits are known:
+
+- the isolation needs `bwrap` to be installed, and the command fails when it is not;
+- the tree of the processes is read from `/proc`, so the stop of the children is exact on Linux only. On the other platforms, the command itself is stopped and its children can survive.
+
+A command that is approved runs with the rights of the user. The approval is the boundary that CHAD controls, and it is not a jail.
+

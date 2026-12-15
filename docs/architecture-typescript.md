@@ -172,6 +172,17 @@ interface ActionPerformed {
 }
 ```
 
+### The budgets of a run (`src/runtime/budgets.ts`)
+
+The budgets of a run are maxima, and not checks between two iterations:
+
+- the wall clock is a deadline: a timer stops the run when it is reached, whether the runtime is waiting for the provider or for a tool. The report says that the wall clock was exhausted, and not that the run was cancelled;
+- the number of the calls of tool never exceeds its limit: the call is refused before it is counted;
+- the limit of the output counts the bytes of the UTF-8 encoding, and the output that is kept — with the text that marks the truncation — never exceeds it;
+- the limits are checked where they are given to the runtime (`validateLoopLimits`): they must be positive and finite, and the counts must be whole numbers.
+
+The budgets are checked in a fixed order — the wall clock, the iterations, the requests, the calls of tool — and a run that reaches several of them at once reports the one that comes first in this order.
+
 ## Runtime Events (`src/domain/events.ts`)
 
 ```typescript
@@ -337,7 +348,7 @@ const ConfigSchema = z.object({
   maxIterations: z.int().positive().default(10),
   maxRequests: z.int().positive().default(20),
   maxToolCalls: z.int().positive().default(40),
-  maxWallClockSeconds: z.int().positive().default(600),
+  maxWallClockSeconds: z.number().positive().default(600),
   maxOutputBytes: z.int().positive().default(1_000_000),
   logLevel: z.enum(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]).default("INFO"),
   // Future: permissions, sandbox, context, etc.

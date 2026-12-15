@@ -228,6 +228,23 @@ describe('the links of the instruction files', () => {
     expect(loaded.skipped.some((file) => file.reason === 'outside-the-workspace')).toBe(false);
   });
 
+  it('finds the repository of a workspace that is chosen through a link', async () => {
+    // The ancestors of a directory that is chosen through a link are the
+    // ones of the link: the discovery must walk the physical directory,
+    // or the instructions of the repository are missed.
+    const alias = join(workspace, 'alias');
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await mkdir(join(workspace, 'real'), { recursive: true });
+    await writeFile(join(workspace, 'AGENTS.md'), 'the rules of the repository\n', 'utf-8');
+    await symlink(join(workspace, 'real'), alias);
+
+    const set = await resolveInstructions(alias);
+
+    // The instructions of the repository apply to the workspace that is
+    // named through the link.
+    expect(set.files.map((file) => file.path)).toEqual([join(workspace, 'AGENTS.md')]);
+  });
+
   it('reports a file that cannot be reached as unreadable', async () => {
     // A root ignores the mode of a directory: the case cannot be built.
     if (typeof process.getuid === 'function' && process.getuid() === 0) return;

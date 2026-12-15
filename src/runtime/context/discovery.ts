@@ -615,12 +615,18 @@ export async function getWorkspaceInfo(start?: string): Promise<WorkspaceRoot | 
  * holds the version control system — and ends at the workspace: the
  * instructions of the repository apply to the projects it holds, and the
  * instructions of the workspace are the most specific ones.
+ *
+ * The workspace is resolved through its links before the walk: the
+ * ancestors of a directory that is chosen through a link are the ones of
+ * the link, and not the ones of the directory it names. The label of the
+ * prompt is not built here: it names the directory the tools are bound
+ * to.
  */
 export async function resolveInstructions(
   workspaceRoot: string,
   options: DiscoveryOptions = {}
 ): Promise<InstructionSet> {
-  const target = resolve(workspaceRoot);
+  const target = await canonicalRoot(resolve(workspaceRoot));
   const repository = (await findRepositoryRoot(target)) ?? target;
   return findApplicableInstructions(repository, target, options);
 }

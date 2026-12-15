@@ -1,0 +1,238 @@
+/**
+ * The discovery of the workspace and of the instructions of a repository.
+ */
+
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  MAX_INSTRUCTION_BYTES,
+  findApplicableInstructions,
+  findRepositoryRoot,
+  findWorkspaceRoot,
+  isWithin,
+  loadInstructionFiles,
+  resolveInstructions,
+} from '../src/runtime/context/discovery.js';
+
+let workspace = '';
+
+beforeEach(async () => {
+  workspace = await mkdtemp(join(tmpdir(), 'chad-context-'));
+});
+
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+/** Create a directory and a file in it. */
+async function makeFile(path: string, text: string): Promise<void> {
+  await mkdir(join(workspace, path, '..'), { recursive: true });
+  await writeFile(join(workspace, path), text, 'utf-8');
+}
+
+describe('the discovery of the workspace', () => {
+  it('finds the nearest directory that holds a marker', async () => {
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await makeFile('packages/app/package.json', '{}\n');
+    await mkdir(join(workspace, 'packages/app/src'), { recursive: true });
+
+    const root = await findWorkspaceRoot(join(workspace, 'packages/app/src'));
+
+    // The nearest marker is the package of the application, not the
+    // repository that holds it.
+    expect(root).toBe(join(workspace, 'packages/app'));
+  });
+
+  it('finds the repository when there is no nearer project', async () => {
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await makeFile('src/main.ts', 'export const a = 1;\n');
+
+    const root = await findWorkspaceRoot(join(workspace, 'src'));
+
+    expect(root).toBe(workspace);
+  });
+
+  it('answers nothing when there is no marker', async () => {
+    expect(await findWorkspaceRoot(workspace)).toBeNull();
+  });
+
+  it('finds the repository of a nested project', async () => {
+    // The project holds a marker of its own, but the instructions of the
+    // repository apply to it: the repository is the root of the scope.
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await makeFile('packages/app/package.json', '{}\n');
+
+    const root = await findRepositoryRoot(join(workspace, 'packages/app'));
+
+    expect(root).toBe(workspace);
+    expect(await findWorkspaceRoot(join(workspace, 'packages/app'))).toBe(
+      join(workspace, 'packages/app')
+    );
+  });
+
+  it('falls back on the project when there is no version control system', async () => {
+    await makeFile('packages/app/package.json', '{}\n');
+
+    expect(await findRepositoryRoot(join(workspace, 'packages/app'))).toBe(
+      join(workspace, 'packages/app')
+    );
+  });
+
+  it('knows whether a path is inside a directory', () => {
+    expect(isWithin(workspace, join(workspace, 'src', 'a.ts'))).toBe(true);
+    expect(isWithin(workspace, workspace)).toBe(true);
+    // `..` cannot be used to leave the workspace.
+    expect(isWithin(workspace, join(workspace, '..', 'elsewhere'))).toBe(false);
+    // A directory whose name starts like the workspace is not inside it.
+    expect(isWithin(workspace, `${workspace}-other`)).toBe(false);
+  });
+});
+
+describe('the instruction files', () => {
+  it('reads the instructions of a directory', async () => {
+    await makeFile('AGENTS.md', 'the rules of the repository\n');
+    await makeFile('CLAUDE.md', 'the other rules\n');
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files.map((file) => file.name)).toEqual(['AGENTS.md', 'CLAUDE.md']);
+    expect(loaded.files[0]?.text).toBe('the rules of the repository\n');
+    expect(loaded.files[0]?.scope).toBe(workspace);
+  });
+
+  it('does not read the configuration of CHAD as an instruction', async () => {
+    await makeFile('chad.toml', 'provider = "openai"\n');
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toEqual([]);
+  });
+
+  it('says that a missing file is missing', async () => {
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toEqual([]);
+    expect(loaded.skipped.map((file) => file.reason)).toContain('missing');
+  });
+
+  it('refuses a file that cannot be read', async () => {
+    // A directory cannot be read as a file: the refusal is reported, and
+    // the file is not loaded.
+    await mkdir(join(workspace, 'AGENTS.md'), { recursive: true });
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toEqual([]);
+    expect(loaded.skipped[0]?.reason).toBe('unreadable');
+  });
+
+  it('refuses a file that is too large', async () => {
+    await makeFile('AGENTS.md', 'x'.repeat(MAX_INSTRUCTION_BYTES + 1));
+
+    const loaded = await loadInstructionFiles(workspace);
+
+    expect(loaded.files).toEqual([]);
+    expect(loaded.skipped[0]?.reason).toBe('oversized');
+  });
+
+  it('refuses the files that do not fit the budget', async () => {
+    // The budget is the total of the instructions that are loaded, and it
+    // is shared by the directories of the scope.
+    const chunk = Math.floor(MAX_INSTRUCTION_BYTES / 2);
+    let path = '';
+    for (let depth = 0; depth < 10; depth++) {
+      path = path ? `${path}/level-${depth}` : 'level-0';
+      await makeFile(`${path}/AGENTS.md`, 'x'.repeat(chunk));
+    }
+
+    const set = await findApplicableInstructions(workspace, join(workspace, path));
+
+    const loaded = set.files.length;
+    expect(loaded).toBeGreaterThan(0);
+    expect(loaded).toBeLessThan(10);
+    expect(set.skipped.some((file) => file.reason === 'budget-exhausted')).toBe(true);
+  });
+});
+
+describe('the instructions that apply to a path', () => {
+  it('resolves the instructions of the nested projects', async () => {
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await makeFile('AGENTS.md', 'the rules of the repository\n');
+    await makeFile('packages/app/AGENTS.md', 'the rules of the application\n');
+    await makeFile('packages/app/src/index.ts', 'export const a = 1;\n');
+
+    const set = await findApplicableInstructions(
+      workspace,
+      join(workspace, 'packages/app/src/index.ts')
+    );
+
+    // The instructions of the repository apply to everything, and the
+    // instructions of the application apply to its files.
+    expect(set.files.map((file) => file.path)).toEqual([
+      join(workspace, 'AGENTS.md'),
+      join(workspace, 'packages/app/AGENTS.md'),
+    ]);
+    // The most specific instructions are applied last: they win.
+    expect(set.files[1]?.precedence).toBeGreaterThan(set.files[0]?.precedence ?? 0);
+  });
+
+  it('resolves the instructions of the directories between the root and the target', async () => {
+    await makeFile('AGENTS.md', 'root\n');
+    await makeFile('packages/AGENTS.md', 'packages\n');
+    await makeFile('packages/app/AGENTS.md', 'app\n');
+    await makeFile('packages/app/src/index.ts', 'export const a = 1;\n');
+
+    const set = await findApplicableInstructions(
+      workspace,
+      join(workspace, 'packages/app/src/index.ts')
+    );
+
+    expect(set.files.map((file) => file.scope)).toEqual([
+      workspace,
+      join(workspace, 'packages'),
+      join(workspace, 'packages/app'),
+    ]);
+  });
+
+  it('does not read the instructions that are above the workspace', async () => {
+    await makeFile('AGENTS.md', 'the rules of the workspace\n');
+
+    const set = await findApplicableInstructions(workspace, join(workspace, '..', 'elsewhere'));
+
+    // The target is outside the workspace: only the instructions of the
+    // workspace apply, and the refusal is reported.
+    expect(set.files.map((file) => file.path)).toEqual([join(workspace, 'AGENTS.md')]);
+    expect(set.skipped.some((file) => file.reason === 'outside-the-workspace')).toBe(true);
+  });
+
+  it('does not let a path escape the workspace with ..', async () => {
+    await makeFile('AGENTS.md', 'the rules of the workspace\n');
+
+    const set = await findApplicableInstructions(
+      workspace,
+      join(workspace, '..', '..', 'elsewhere')
+    );
+
+    expect(set.files.every((file) => isWithin(workspace, file.path))).toBe(true);
+  });
+});
+
+describe('the instructions of a workspace', () => {
+  it('takes the instructions of the repository and of the workspace', async () => {
+    // The workspace is a directory of the repository: the instructions of
+    // the repository apply to it, and the instructions of the workspace
+    // are the most specific ones.
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await makeFile('AGENTS.md', 'the rules of the repository\n');
+    await makeFile('packages/app/AGENTS.md', 'the rules of the application\n');
+
+    const set = await resolveInstructions(join(workspace, 'packages/app'));
+
+    expect(set.files.map((file) => file.path)).toEqual([
+      join(workspace, 'AGENTS.md'),
+      join(workspace, 'packages/app/AGENTS.md'),
+    ]);
+  });
+});

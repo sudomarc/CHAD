@@ -31,6 +31,8 @@ import type {
   ToolSchema,
 } from '../gateway/contracts.js';
 import { parseJsonObjectStrict } from '../gateway/json.js';
+import { resolveInstructions } from './context/discovery.js';
+import { contextForSet } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
 import type { ToolRegistry } from './tools/base.js';
 
@@ -192,7 +194,7 @@ export class AgentLoop implements EventEmitter {
     const systemMessage: Message = {
       id: newMessageId(),
       role: 'system',
-      content: this.buildSystemPrompt(this.task),
+      content: await this.buildSystemPrompt(this.task),
     };
     const userMessage: Message = {
       id: newMessageId(),
@@ -790,9 +792,24 @@ export class AgentLoop implements EventEmitter {
     return null;
   }
 
-  private buildSystemPrompt(task: Task): string {
-    return `You are CHAD, a local-first coding agent. Solve the user's task using the available tools, then state your final answer.
-Task: ${task.description}`;
+  /**
+   * Build the prompt of the system.
+   *
+   * The instructions of the repository are discovered in the workspace of
+   * the run, and they are inserted as project data: the policy of CHAD
+   * comes first, and the instructions cannot change it.
+   */
+  private async buildSystemPrompt(task: Task): Promise<string> {
+    const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
+    const set = await resolveInstructions(workspaceRoot);
+    const capabilities = this.provider.capabilitiesFor(this.model);
+    const reserved = Math.floor(capabilities.contextWindow / 4);
+
+    return contextForSet(set, task.description, {
+      maxTokens: capabilities.contextWindow,
+      reservedTokens: reserved,
+      availableTokens: Math.max(0, capabilities.contextWindow - reserved),
+    }).systemPrompt;
   }
 
   /**

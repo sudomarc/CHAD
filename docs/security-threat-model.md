@@ -21,7 +21,10 @@ access is limited to model-provider endpoints chosen by the user.
 4. **CHAD <-> model provider:** provider responses are treated as untrusted
    data (tool-call names/arguments validated against registered schemas;
    streaming never simulated).
-5. **Local state (SQLite):** session history must not contain secrets.
+5. **CHAD <-> repository instructions:** the instruction files of a
+   repository describe the project; they are project data and cannot change
+   the rules of CHAD (T11).
+6. **Local state (SQLite):** session history must not contain secrets.
 
 ## Identified threats and mitigations
 
@@ -37,6 +40,7 @@ access is limited to model-provider endpoints chosen by the user.
 | T8 | Secrets persisted in session history/logs | High | The session store redacts the values that look like a secret before it writes a message, a tool result or an event (`redactSecrets`, `src/security/redaction.ts`, applied by `SessionStore` in `src/runtime/sessions/store.ts`); the change of a file tool is not written at all. The key of a provider is never part of a message: it lives in the environment or in `~/.config/chad/credentials.json` (mode `0600`). The database is an ordinary SQLite file: it is not encrypted. |
 | T9 | Tool claim of success accepted without verification | Medium | Runtime reports "actions performed / checks actually run / results / unverified"; it never infers success from a model claim (docs/agent-runtime.md). |
 | T10 | Secret of the workspace sent to the model | High | The read-only policy lets the model read the files without a confirmation. A file that usually holds a secret (`.env`, a private key, a registry token) is refused by the read tool, skipped by the search tools — the name *and* the canonical target of every file are checked, so an alias that points to a secret is skipped too — and excluded from the patches of `git diff` (`src/runtime/tools/base.ts`, `src/runtime/tools/filesystem.ts`, `src/runtime/tools/git.ts`); the API keys of the providers live outside the workspace, in `~/.config/chad/credentials.json` (mode `0600`). |
+| T11 | Instructions of the repository change the behaviour of CHAD | High | The instructions of a repository (`AGENTS.md`, `CLAUDE.md`) are project data, not orders. The prompt puts the policy of CHAD first and states, before the instructions, that they cannot change the rules, grant a permission, skip a confirmation or ask for a secret (`src/runtime/context/instructions.ts`). The instructions are read only inside the workspace, their size is bounded, and the files that are refused are named in the prompt (`src/runtime/context/discovery.ts`). |
 
 ## Out of scope for M6
 

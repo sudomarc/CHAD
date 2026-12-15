@@ -31,6 +31,8 @@ import type {
   ToolSchema,
 } from '../gateway/contracts.js';
 import { parseJsonObjectStrict } from '../gateway/json.js';
+import { resolveInstructions } from './context/discovery.js';
+import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
 import type { ToolRegistry } from './tools/base.js';
 
@@ -189,10 +191,34 @@ export class AgentLoop implements EventEmitter {
     // turn: providers require the first non-system message to come from the
     // user. Any prior conversation supplied by the caller is kept between
     // the system prompt and the new user turn.
+    const context = await this.buildContext(this.task);
+    if (context.overflow) {
+      // The prompt does not fit the context window of the model, even
+      // without any instruction: the run would send more than the model
+      // can hold. The run stops here, with the reason.
+      this.task.transition('failed');
+      return this.finish(
+        'failed',
+        `The task and the instructions of the repository do not fit the context window of the model: ${context.estimatedTokens} tokens are needed, ${context.availableTokens} are available`
+      );
+    }
+
+    // The instruction files that were refused are named in the prompt
+    // when there is room for them. When there is not, the count is
+    // reported here, so that nothing is dropped silently.
+    if (context.refusalsTotal > context.refusalsReported) {
+      this.actions.push({
+        kind: 'notice',
+        target: 'instructions',
+        ok: true,
+        detail: `${context.refusalsTotal} instruction files were not applied, and could not be named in the prompt`,
+      });
+    }
+
     const systemMessage: Message = {
       id: newMessageId(),
       role: 'system',
-      content: this.buildSystemPrompt(this.task),
+      content: context.systemPrompt,
     };
     const userMessage: Message = {
       id: newMessageId(),
@@ -790,9 +816,70 @@ export class AgentLoop implements EventEmitter {
     return null;
   }
 
-  private buildSystemPrompt(task: Task): string {
-    return `You are CHAD, a local-first coding agent. Solve the user's task using the available tools, then state your final answer.
-Task: ${task.description}`;
+  /**
+   * Build the context of the run: the prompt of the system, and the size
+   * of that prompt.
+   *
+   * The instructions of the repository are discovered in the workspace of
+   * the run, and they are inserted as project data: the policy of CHAD
+   * comes first, and the instructions cannot change it.
+   *
+   * The label of the workspace names the root the tools are bound to, and
+   * not the root the instructions were discovered from: a repository holds
+   * several workspaces, and a path that the model builds from the label
+   * must resolve against the root of the tools.
+   *
+   * The budget of the instructions is what is left of the context window
+   * once the conversation, the turn of the user and the tools are taken
+   * out of it. The instructions are optional: the conversation is not.
+   */
+  private async buildContext(task: Task): Promise<{
+    readonly systemPrompt: string;
+    readonly estimatedTokens: number;
+    readonly availableTokens: number;
+    readonly overflow: boolean;
+    readonly refusalsReported: number;
+    readonly refusalsTotal: number;
+  }> {
+    const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
+    const set = await resolveInstructions(workspaceRoot);
+    const capabilities = this.provider.capabilitiesFor(this.model);
+    const reserved = Math.floor(capabilities.contextWindow / 4);
+
+    // The conversation that is kept, the turn of the user and the tools
+    // are part of the request: they are taken out of the budget before
+    // the instructions are chosen.
+    const history = task.messages.reduce(
+      (total, message) => total + estimateTokens(message.content),
+      0
+    );
+    const user = estimateTokens(task.description);
+    const tools = estimateTokens(JSON.stringify(this.registry.schemas()));
+
+    const availableTokens = Math.max(
+      0,
+      capabilities.contextWindow - reserved - history - user - tools
+    );
+
+    const context = contextForSet(
+      set,
+      task.description,
+      {
+        maxTokens: capabilities.contextWindow,
+        reservedTokens: reserved,
+        availableTokens,
+      },
+      workspaceRoot
+    );
+
+    return {
+      systemPrompt: context.systemPrompt,
+      estimatedTokens: context.estimatedTokens,
+      availableTokens,
+      overflow: context.overflow,
+      refusalsReported: context.refusalsReported,
+      refusalsTotal: context.refusalsTotal,
+    };
   }
 
   /**

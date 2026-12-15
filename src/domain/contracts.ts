@@ -217,7 +217,7 @@ export type LoopOutcome =
   | 'stopped';
 
 export interface ActionPerformed {
-  readonly kind: 'model_request' | 'tool_call';
+  readonly kind: 'model_request' | 'tool_call' | 'notice';
   readonly target: string;
   readonly ok: boolean;
   readonly detail: string;

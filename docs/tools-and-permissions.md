@@ -33,5 +33,14 @@ Do not construct shell commands by concatenating untrusted strings. Prefer argum
 ## Approval UX
 Approval requests must show the exact action, target paths/command, reason, and scope of authorization. A one-time approval must not silently become permanent permission.
 
+An approval is scoped to one call: a batch of calls asks once for every call, and the answer to one call never covers another. The policy is deny by default, a tool that is not registered is never executed, and a denial of the policy is not an approval the user can give.
+
+A rule that carries patterns — a path, a branch, a file — is more specific than a rule that names only the tool: the most specific rule that matches wins, whatever the order of the rules is. The decision is deterministic: the same rules and the same arguments always give the same answer.
+
+## The secrets of the events
+The events of the runtime travel to the clients and to the session history. The arguments of a call are redacted before they enter an event: a password, a token, or the content of a file that holds a key never travels with a `tool_requested` or a `permission_required` event (`src/security/redaction.ts`).
+
+The tool itself receives the real arguments, and so does the user who approves the call: a redacted command would hide what it does.
+
 ## Isolation
 A permission prompt is not a sandbox. Any sandbox claim must identify the OS mechanism, isolation boundary, network policy, filesystem policy, and tested limitations.

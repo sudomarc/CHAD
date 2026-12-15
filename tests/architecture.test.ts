@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SOURCE = join(ROOT, 'src');
 
-/** Every TypeScript file of a directory, recursively. */
+/** Every source file of a directory, recursively. */
 async function sourceFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const files: string[] = [];
@@ -26,7 +26,9 @@ async function sourceFiles(directory: string): Promise<string[]> {
       files.push(...(await sourceFiles(path)));
       continue;
     }
-    if (entry.isFile() && entry.name.endsWith('.ts')) {
+    // The interface is written in `.tsx` files: they are part of the
+    // boundary too.
+    if (entry.isFile() && (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx'))) {
       files.push(path);
     }
   }
@@ -34,50 +36,67 @@ async function sourceFiles(directory: string): Promise<string[]> {
   return files;
 }
 
-/** The imports of a file, as the paths they point at. */
+/**
+ * The imports of a file, as the paths they point at.
+ *
+ * Every form counts: `import ... from '...'`, `import '...'` and the
+ * dynamic `import('...')`. A dependency that hides in one of them crosses
+ * the boundary as well.
+ */
 function importsOf(source: string): string[] {
   const imports: string[] = [];
-  const pattern = /from\s+'([^']+)'/g;
-  let match = pattern.exec(source);
-  while (match) {
-    imports.push(match[1] ?? '');
-    match = pattern.exec(source);
+  const patterns = [/from\s+'([^']+)'/g, /import\s+'([^']+)'/g, /import\(\s*'([^']+)'\s*\)/g];
+
+  for (const pattern of patterns) {
+    let match = pattern.exec(source);
+    while (match) {
+      imports.push(match[1] ?? '');
+      match = pattern.exec(source);
+    }
   }
+
   return imports;
+}
+
+/** The files of a directory that import an adapter of a provider. */
+async function adapterImporters(directory: string): Promise<string[]> {
+  const files = await sourceFiles(directory);
+  const offenders: string[] = [];
+
+  for (const file of files) {
+    const source = await readFile(file, 'utf-8');
+    for (const specifier of importsOf(source)) {
+      if (specifier.includes('gateway/adapters')) {
+        offenders.push(`${relative(ROOT, file)} imports ${specifier}`);
+      }
+    }
+  }
+
+  return offenders;
 }
 
 describe('the boundaries of the application', () => {
   it('keeps the runtime free of the provider adapters', async () => {
-    const runtime = join(SOURCE, 'runtime');
-    const files = await sourceFiles(runtime);
-    const offenders: string[] = [];
-
-    for (const file of files) {
-      const source = await readFile(file, 'utf-8');
-      for (const specifier of importsOf(source)) {
-        if (specifier.includes('gateway/adapters')) {
-          offenders.push(`${relative(ROOT, file)} imports ${specifier}`);
-        }
-      }
-    }
-
-    expect(offenders).toEqual([]);
+    expect(await adapterImporters(join(SOURCE, 'runtime'))).toEqual([]);
   });
 
   it('keeps the interface free of the provider adapters', async () => {
-    const tui = join(SOURCE, 'tui');
-    const files = await sourceFiles(tui);
-    const offenders: string[] = [];
+    expect(await adapterImporters(join(SOURCE, 'tui'))).toEqual([]);
+  });
 
-    for (const file of files) {
-      const source = await readFile(file, 'utf-8');
-      for (const specifier of importsOf(source)) {
-        if (specifier.includes('gateway/adapters')) {
-          offenders.push(`${relative(ROOT, file)} imports ${specifier}`);
-        }
-      }
-    }
+  it('sees every form of import', () => {
+    // The extraction must catch the three forms of import: a named import,
+    // a side-effect import and a dynamic import.
+    const source = [
+      "import { thing } from '../gateway/adapters/openai.js';",
+      "import '../gateway/adapters/anthropic.js';",
+      "const other = await import('../gateway/adapters/google.js');",
+    ].join('\n');
 
-    expect(offenders).toEqual([]);
+    expect(importsOf(source)).toEqual([
+      '../gateway/adapters/openai.js',
+      '../gateway/adapters/anthropic.js',
+      '../gateway/adapters/google.js',
+    ]);
   });
 });

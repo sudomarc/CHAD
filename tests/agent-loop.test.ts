@@ -331,6 +331,36 @@ class StalledProvider implements Provider {
   }
 }
 
+/** Provider whose completed answer never comes. */
+class StalledCompletedProvider implements Provider {
+  readonly name = 'stalled-completed';
+
+  capabilitiesFor() {
+    return {
+      model: 'stalled-completed-model',
+      provider: this.name,
+      streaming: false,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 4096,
+    };
+  }
+
+  async request(): Promise<ModelResponse> {
+    await new Promise(() => {
+      // Never resolves: the provider never answers.
+    });
+    return {
+      content: 'unused',
+      toolCalls: [],
+      stopReason: 'end_turn',
+      model: 'stalled-completed-model',
+    };
+  }
+}
+
 /**
  * Provider that announces a tool call and then waits.
  *
@@ -950,6 +980,32 @@ describe('AgentLoop tool events', () => {
 
     const report = await running;
     expect(report.outcome).toBe('cancelled');
+  });
+
+  it('stops waiting for a completed answer once the task is cancelled', async () => {
+    // The provider has no stream: the request of a completed answer must
+    // be raced against the cancellation too.
+    const task = new Task('task-stalled-completed', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider: new StalledCompletedProvider(),
+      registry: createRegistry(),
+      model: 'stalled-completed-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      streaming: true,
+    });
+
+    const running = loop.run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    loop.cancel();
+
+    const report = await running;
+    // The run is cancelled, and it is not a failure of the provider.
+    expect(report.outcome).toBe('cancelled');
+    expect(report.error).not.toMatch(/Provider error/);
   });
 
   it('does not run a tool that was announced before the cancellation', async () => {

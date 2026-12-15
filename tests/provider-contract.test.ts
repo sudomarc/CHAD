@@ -17,7 +17,7 @@ import { AnthropicProvider } from '../src/gateway/adapters/anthropic.js';
 import { GoogleProvider } from '../src/gateway/adapters/google.js';
 import { NvidiaNIMProvider } from '../src/gateway/adapters/nvidia.js';
 import { OpenAIProvider } from '../src/gateway/adapters/openai.js';
-import type { ModelResponse, Provider } from '../src/gateway/contracts.js';
+import type { ModelResponse, Provider, StreamChunk } from '../src/gateway/contracts.js';
 import { isRetryableProviderError } from '../src/gateway/errors.js';
 import { FakeProvider } from '../src/gateway/registry.js';
 
@@ -156,6 +156,21 @@ function itFollowsTheProviderContract(contract: AdapterContract): void {
     expect((error as Error).message).toContain('[REDACTED]');
   });
 
+  it('does not call a malformed answer a failure of the network', async () => {
+    // The provider was reached, and it answered something that cannot be
+    // read: the failure is not the network, and it is not retried.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('not json at all', { status: 200 }))
+    );
+
+    const error = await failureOf(contract.provider.request(contract.model, MESSAGES, []));
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+    expect(isRetryableProviderError(error)).toBe(false);
+  });
+
   it('declares its capabilities', () => {
     const capabilities = contract.provider.capabilitiesFor(contract.model);
 
@@ -274,6 +289,61 @@ describe('GoogleProvider', () => {
       usage: { inputTokens: 12, outputTokens: 5 },
       stopReason: 'end_turn',
     },
+  });
+});
+
+// ============================================================================
+// The fake provider
+// ============================================================================
+
+// ============================================================================
+// The failures of a stream
+// ============================================================================
+
+describe('the failure of a stream', () => {
+  it('is normalized when the connection breaks in the middle of the answer', async () => {
+    // The stream sends one chunk, and the connection breaks. The failure
+    // must carry a kind, like every other failure of a provider.
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(
+            new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hel"}}]}\n')
+          );
+          return;
+        }
+        controller.error(new Error('the connection was closed'));
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(body, {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          })
+      )
+    );
+
+    const provider = new OpenAIProvider({ apiKey: 'sk-test-secret' });
+    const chunks: StreamChunk[] = [];
+    const error = await failureOf(
+      (async () => {
+        for await (const chunk of provider.streamRequest('gpt-test', MESSAGES, [])) {
+          chunks.push(chunk);
+        }
+      })()
+    );
+
+    // The chunk that was sent before the failure is kept.
+    expect(chunks).toEqual([{ type: 'content', text: 'Hel' }]);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('network');
+    expect(isRetryableProviderError(error)).toBe(true);
   });
 });
 

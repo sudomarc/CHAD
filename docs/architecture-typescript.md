@@ -300,7 +300,8 @@ class ProviderRegistry {
 ```typescript
 type ProviderErrorKind =
   | "authentication" | "permission" | "rate_limit" | "timeout"
-  | "invalid_request" | "unavailable_model" | "server" | "network" | "unknown";
+  | "invalid_request" | "invalid_response" | "unavailable_model"
+  | "server" | "network" | "unknown";
 
 class ProviderError extends ChadError {
   readonly provider: string;

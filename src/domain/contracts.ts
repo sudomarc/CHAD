@@ -309,6 +309,7 @@ export type ProviderErrorKind =
   | 'rate_limit'
   | 'timeout'
   | 'invalid_request'
+  | 'invalid_response'
   | 'unavailable_model'
   | 'server'
   | 'network'

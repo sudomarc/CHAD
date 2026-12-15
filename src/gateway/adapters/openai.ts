@@ -13,7 +13,12 @@ import type {
   ToolCall,
   ToolSchema,
 } from '../contracts.js';
-import { providerErrorFrom, providerErrorFromStatus } from '../errors.js';
+import {
+  parseJsonBody,
+  providerErrorFrom,
+  providerErrorFromStatus,
+  providerStreamError,
+} from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
@@ -102,49 +107,55 @@ export class OpenAIProvider implements Provider {
     // sent with the first fragment of a call, so it is remembered per index.
     const toolCallIds = new Map<number, string>();
 
-    for await (const chunk of stream) {
-      const choice = chunk.choices?.[0];
-      if (!choice) continue;
+    try {
+      for await (const chunk of stream) {
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
 
-      if (choice.delta?.content) {
-        yield { type: 'content', text: choice.delta.content };
-      }
+        if (choice.delta?.content) {
+          yield { type: 'content', text: choice.delta.content };
+        }
 
-      if (choice.delta?.tool_calls) {
-        for (const toolCall of choice.delta.tool_calls) {
-          const index = toolCall.index ?? 0;
-          const name = toolCall.function?.name ?? '';
-          const argumentsDelta = toolCall.function?.arguments ?? '';
+        if (choice.delta?.tool_calls) {
+          for (const toolCall of choice.delta.tool_calls) {
+            const index = toolCall.index ?? 0;
+            const name = toolCall.function?.name ?? '';
+            const argumentsDelta = toolCall.function?.arguments ?? '';
 
-          if (toolCall.id) {
-            toolCallIds.set(index, toolCall.id);
+            if (toolCall.id) {
+              toolCallIds.set(index, toolCall.id);
+            }
+
+            const id = toolCall.id || toolCallIds.get(index) || '';
+            if (!id) {
+              continue;
+            }
+
+            yield {
+              type: 'tool_call_delta',
+              toolCallId: id,
+              partial: name ? { name } : {},
+              argumentsDelta,
+            };
           }
+        }
 
-          const id = toolCall.id || toolCallIds.get(index) || '';
-          if (!id) {
-            continue;
+        if (choice.finish_reason) {
+          if (chunk.usage) {
+            yield {
+              type: 'usage',
+              usage: {
+                inputTokens: chunk.usage.prompt_tokens ?? 0,
+                outputTokens: chunk.usage.completion_tokens ?? 0,
+              },
+            };
           }
-
-          yield {
-            type: 'tool_call_delta',
-            toolCallId: id,
-            partial: name ? { name } : {},
-            argumentsDelta,
-          };
         }
       }
-
-      if (choice.finish_reason) {
-        if (chunk.usage) {
-          yield {
-            type: 'usage',
-            usage: {
-              inputTokens: chunk.usage.prompt_tokens ?? 0,
-              outputTokens: chunk.usage.completion_tokens ?? 0,
-            },
-          };
-        }
-      }
+    } catch (error) {
+      // The connection can break in the middle of the answer: the failure
+      // is normalized like every other failure of the provider.
+      throw providerStreamError(this.name, error instanceof Error ? error : undefined);
     }
   }
 
@@ -184,8 +195,9 @@ export class OpenAIProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
@@ -195,17 +207,28 @@ export class OpenAIProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw providerErrorFromStatus(this.name, response.status, errorText);
-      }
-
-      return await response.json();
     } catch (error) {
       clearTimeout(timeoutId);
+      throw providerErrorFrom(this.name, error);
+    }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    // The body of the answer is read outside of the failure of the
+    // transport: a body that is not valid JSON is a failure of the answer,
+    // and not a failure of the network.
+    return parseJsonBody(this.name, await this.readBody(response));
+  }
+
+  /** Read the body of an answer, with the failure of the transport. */
+  private async readBody(response: Response): Promise<string> {
+    try {
+      return await response.text();
+    } catch (error) {
       throw providerErrorFrom(this.name, error);
     }
   }
@@ -217,8 +240,9 @@ export class OpenAIProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
@@ -228,19 +252,18 @@ export class OpenAIProvider implements Provider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        const errorText = redact(await response.text(), this.apiKey);
-        throw providerErrorFromStatus(this.name, response.status, errorText);
-      }
-
-      return this.parseSSEStream(response.body!);
     } catch (error) {
       clearTimeout(timeoutId);
       throw providerErrorFrom(this.name, error);
     }
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errorText = redact(await response.text(), this.apiKey);
+      throw providerErrorFromStatus(this.name, response.status, errorText);
+    }
+
+    return this.parseSSEStream(response.body!);
   }
 
   private async *parseSSEStream(body: ReadableStream): AsyncIterable<any> {

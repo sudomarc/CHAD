@@ -75,6 +75,49 @@ export function providerNetworkError(provider: ProviderName, cause?: Error): Pro
 }
 
 /**
+ * The error of a stream that broke while it was read.
+ *
+ * The provider was reached, and it sent something: the connection was
+ * closed in the middle of the answer. It is a failure of the network, and
+ * it can be tried again.
+ */
+export function providerStreamError(provider: ProviderName, cause?: Error): ProviderError {
+  if (cause instanceof ProviderError) {
+    return cause;
+  }
+
+  return new ProviderError(
+    `${provider} stream failed: the connection was closed`,
+    provider,
+    undefined,
+    cause,
+    'network'
+  );
+}
+
+/**
+ * The answer of the provider, as an object.
+ *
+ * A body that is not valid JSON is a failure of the answer, and not a
+ * failure of the network: the provider was reached, and it answered
+ * something that cannot be read. The failure is not retried: the same
+ * answer would be read the same way.
+ */
+export function parseJsonBody(provider: ProviderName, text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new ProviderError(
+      `${provider} answer is not valid JSON`,
+      provider,
+      undefined,
+      cause instanceof Error ? cause : undefined,
+      'invalid_response'
+    );
+  }
+}
+
+/**
  * Turn any failure of a provider into a `ProviderError`.
  *
  * An error that is already normalized is kept as it is. A request that was

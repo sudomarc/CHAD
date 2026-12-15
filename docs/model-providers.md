@@ -38,16 +38,22 @@ Normalize authentication, rate-limit, timeout, invalid-request, unavailable-mode
 
 The normalization is in the code: every adapter turns its failure into a
 `ProviderError` that carries a kind — `authentication`, `permission`,
-`rate_limit`, `timeout`, `invalid_request`, `unavailable_model`, `server`,
-`network` or `unknown`. The runtime reports the kind of the failure, so a
-refused key and a rate limit are told apart without reading the message of
-the provider. `isRetryableProviderError()` tells the failures that can be
-tried again: a rate limit, a failure of the provider, a timeout and a
-failure of the network. A refused key and a refused request are not
-retried: the same request would fail the same way.
+`rate_limit`, `timeout`, `invalid_request`, `invalid_response`,
+`unavailable_model`, `server`, `network` or `unknown`. The runtime reports
+the kind of the failure, so a refused key and a rate limit are told apart
+without reading the message of the provider. `isRetryableProviderError()`
+tells the failures that can be tried again: a rate limit, a failure of the
+provider, a timeout and a failure of the network. A refused key and a
+refused request are not retried: the same request would fail the same way.
 
 The body of the answer of a provider can repeat the key in the error: the
 adapter redacts it before the failure is built.
+
+The reading of the body is kept apart from the transport: an answer that is
+not valid JSON is a failure of the answer (`invalid_response`), and not a
+failure of the network. The same holds for a stream whose connection breaks
+in the middle of the answer: the failure is normalized like every other
+failure, and the events that were sent before it are kept.
 
 ## The fake provider
 The fake provider is the provider of the tests and of the `--provider fake`

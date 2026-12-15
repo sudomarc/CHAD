@@ -37,6 +37,7 @@ import type {
 } from '../gateway/contracts.js';
 import { parseJsonObjectStrict } from '../gateway/json.js';
 import { DeadlineExceededError, boundOutput, firstExhaustedBudget } from './budgets.js';
+import type { ExhaustedBudget } from './budgets.js';
 import { resolveInstructions } from './context/discovery.js';
 import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
@@ -75,6 +76,15 @@ interface PendingToolCall {
  * bounded preview so clients cannot be flooded by a large command result.
  */
 const MAX_EVENT_OUTPUT_CHARS = 4000;
+
+/**
+ * The longest delay a timer of Node accepts, in milliseconds.
+ *
+ * A longer delay overflows the clock of the timer, and it fires at once:
+ * a budget of thirty days would stop the run immediately. The deadline of
+ * a run is armed in intervals of at most this length.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export interface AgentLoopOptions {
   readonly task: Task;
@@ -116,6 +126,8 @@ export class AgentLoop implements EventEmitter {
   private actions: ActionPerformed[] = [];
   /** The timer of the wall clock: it stops the run when it is exhausted. */
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The instant at which the wall clock of the run is exhausted. */
+  private deadlineAt = 0;
   /** Set when the wall clock of the run is exhausted. */
   private deadlineReached = false;
 
@@ -212,17 +224,37 @@ export class AgentLoop implements EventEmitter {
    */
   private startDeadline(): void {
     this.deadlineReached = false;
-    this.deadlineTimer = setTimeout(() => {
-      // The user who cancelled the run keeps the reason of the
-      // cancellation: the wall clock did not stop the run.
-      if (this.cancelled) return;
+    this.deadlineAt = Date.now() + this.limits.maxWallClockSeconds * 1000;
+    this.armDeadline();
+  }
+
+  /**
+   * Arm the timer of the deadline.
+   *
+   * A timer of Node accepts a delay of at most 2^31-1 milliseconds: a
+   * longer delay overflows, and it fires at once. A budget of thirty
+   * days would therefore stop the run immediately. The deadline is armed
+   * in bounded intervals, and the duration that is left is checked each
+   * time the timer fires.
+   */
+  private armDeadline(): void {
+    // The user who cancelled the run keeps the reason of the
+    // cancellation: the wall clock did not stop the run.
+    if (this.cancelled) return;
+
+    const remaining = this.deadlineAt - Date.now();
+    if (remaining <= 0) {
       this.deadlineReached = true;
       this.abortController.abort();
-    }, this.limits.maxWallClockSeconds * 1000);
+      return;
+    }
 
-    // The timer must not keep the process alive: the run ends on its
-    // own, and the timer is cleared when it does.
-    this.deadlineTimer.unref?.();
+    this.deadlineTimer = setTimeout(
+      () => {
+        this.armDeadline();
+      },
+      Math.min(remaining, MAX_TIMER_DELAY_MS)
+    );
   }
 
   /** Clear the deadline of the run. */
@@ -472,15 +504,17 @@ export class AgentLoop implements EventEmitter {
         // counted, so the number of the calls that ran never exceeds the
         // limit.
         if (this.toolCalls >= this.limits.maxToolCalls) {
+          // The reason follows the order of the budgets: a run that
+          // reaches several budgets at once reports the one that comes
+          // first, and the order never changes between two runs.
+          const reason = this.exhaustedBudget()?.message ?? 'Tool call limit exhausted';
+
           // Every announced call needs a result, otherwise the provider
           // rejects the history: a tool call without a matching tool result
           // is an invalid request.
-          await this.recordUnansweredCalls(
-            response.toolCalls.slice(callIndex),
-            'Tool call limit exhausted'
-          );
+          await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), reason);
           this.task.transition('failed');
-          return this.finish('stopped', 'Tool call limit exhausted');
+          return this.finish('stopped', reason);
         }
 
         this.toolCalls++;
@@ -640,9 +674,13 @@ export class AgentLoop implements EventEmitter {
         // returns does not keep the run past its limit. The tool
         // receives the signal of the run, so a tool that watches it
         // stops on its own.
+        //
+        // The tool is started only after the signal of the run was
+        // checked: a call that crosses the deadline while it waits for
+        // its permission must not run with an already aborted signal.
         let result: ToolResult;
         try {
-          result = await this.untilDeadline(tool.call(toolCall.arguments, context));
+          result = await this.untilDeadline(() => tool.call(toolCall.arguments, context));
         } catch (error) {
           if (error instanceof DeadlineExceededError) {
             // The call is recorded, so that the history stays valid, and
@@ -651,6 +689,16 @@ export class AgentLoop implements EventEmitter {
             this.task.transition('failed');
             return this.finish('stopped', error.message);
           }
+
+          if (error instanceof CancellationError || this.cancelled) {
+            // The user cancelled the run while the tool was running: the
+            // call is recorded, so that the history stays valid, and the
+            // run ends as a cancellation — and not as a failure.
+            await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), 'Cancelled');
+            this.task.transition('cancelled');
+            return this.finish('cancelled', 'Cancelled');
+          }
+
           throw error;
         }
 
@@ -969,8 +1017,13 @@ export class AgentLoop implements EventEmitter {
    * the deadline is reached, and the run says that the wall clock was
    * exhausted. The user who cancels the run gets the same treatment,
    * with the reason of the cancellation.
+   *
+   * The work is given as a factory, and not as a promise: the signal of
+   * the run is checked before the work starts, so that a tool is never
+   * started with an already aborted signal. The race between the work
+   * and the deadline stays the same once the work has started.
    */
-  private async untilDeadline<T>(work: Promise<T>): Promise<T> {
+  private async untilDeadline<T>(work: () => Promise<T>): Promise<T> {
     if (this.cancelled) {
       throw new CancellationError('Cancelled');
     }
@@ -985,9 +1038,12 @@ export class AgentLoop implements EventEmitter {
       this.abortController.signal.addEventListener('abort', onAbort, { once: true });
     });
 
+    // The work starts here: the signal of the run was checked, and the
+    // listener of the abort is already armed.
+    //
     // The rejection is handled here, so a tool that fails after the run
     // was stopped does not become an unhandled rejection.
-    const workPromise = work.then(
+    const workPromise = work().then(
       (value) => ({ value }),
       (error: unknown) => ({ error })
     );
@@ -1016,18 +1072,26 @@ export class AgentLoop implements EventEmitter {
   private checkLimits(): string | null {
     if (this.cancelled) return 'cancelled';
 
-    const elapsed = (Date.now() - this.startTime) / 1000;
-    const exhausted = firstExhaustedBudget(
+    return this.exhaustedBudget()?.message ?? null;
+  }
+
+  /**
+   * The first budget that the run has exhausted.
+   *
+   * The usage of the run is read here, so that every place that reports
+   * an exhausted budget names the same one: the order of the budgets
+   * does not depend on where the run noticed.
+   */
+  private exhaustedBudget(): ExhaustedBudget | null {
+    return firstExhaustedBudget(
       {
-        wallClockSeconds: elapsed,
+        wallClockSeconds: (Date.now() - this.startTime) / 1000,
         iterations: this.iterations,
         requests: this.requests,
         toolCalls: this.toolCalls,
       },
       this.limits
     );
-
-    return exhausted?.message ?? null;
   }
 
   /**

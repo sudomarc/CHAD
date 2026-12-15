@@ -24,6 +24,8 @@ The limits are maxima, and not checks between two iterations:
 
 The budgets are checked in a fixed order: the wall clock, then the iterations, then the requests, then the calls of tool. A run that reaches several budgets at once reports the one that comes first in this order (`src/runtime/budgets.ts`).
 
+The deadline of the wall clock is armed in bounded intervals: a timer of Node accepts a delay of at most 2^31-1 milliseconds, and a longer budget would overflow it. The timer stays referenced while the run is pending, so that a run whose provider waits without a socket still produces its report.
+
 ## State model
 A task can be pending, running, waiting_for_permission, completed, failed, or cancelled. Invalid transitions must be rejected. A failed tool call is data for the next reasoning step; it must not be silently converted to success.
 
@@ -31,9 +33,11 @@ A task can be pending, running, waiting_for_permission, completed, failed, or ca
 - Validate tool name and arguments against a registered schema.
 - Reject unknown tools and malformed arguments.
 - Apply policy before execution.
+- Check the signal of the run before the tool starts: a call that crosses the deadline while it waits for its permission must not run with an already aborted signal.
 - Execute with timeout and cancellation support.
 - Capture exit status, bounded stdout/stderr, duration, and structured metadata.
 - Return an explicit error result on failure.
+- A cancellation that interrupts a tool ends the run with a cancelled report, and not with a failure of the loop: the call is recorded, so that the history of the session stays valid.
 
 ## Provider behavior
 The runtime consumes normalized provider responses. It must honor provider capability declarations and never emulate unsupported streaming or tool calling as if native.

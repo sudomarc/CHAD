@@ -115,6 +115,28 @@ class OutputTool extends BaseTool {
   }
 }
 
+/** A tool that takes a little time, and then returns. */
+class SlowTool extends BaseTool {
+  calls = 0;
+
+  constructor() {
+    super({
+      name: 'slow',
+      description: 'A tool that takes a little time',
+      inputSchema: z.object({}),
+      risk: 'read',
+      permission: 'read-only',
+      timeoutSeconds: 5,
+    });
+  }
+
+  protected async execute(_args: unknown, _context: ToolContext): Promise<ToolResult> {
+    this.calls++;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: 'done' };
+  }
+}
+
 /** A response of a provider. */
 function response(content: string, toolCalls: ModelResponse['toolCalls'] = []): ModelResponse {
   return {
@@ -233,6 +255,112 @@ describe('the wall clock of a run', () => {
     expect(report.outcome).toBe('cancelled');
     expect(report.error).not.toMatch(/Wall-clock/);
   });
+
+  it('does not stop the run at once when the budget is longer than a timer accepts', async () => {
+    // A timer of Node accepts a delay of at most 2^31-1 milliseconds: a
+    // budget of thirty days overflowed it, and it fired at once.
+    const provider = new ScriptedProvider([response('It is done.')]);
+
+    const { report } = await run(provider, new ToolRegistry(), {
+      maxWallClockSeconds: 2_592_000,
+    });
+
+    expect(report.outcome).toBe('completed');
+  });
+
+  it('keeps the timer of the deadline referenced while the run is pending', async () => {
+    // The timer can be the only handle of the process: a provider that
+    // waits without a socket must not let the process exit before the
+    // deadline produces its report.
+    const task = new Task('task-timer', 'do the thing');
+    const loop = new AgentLoop({
+      task,
+      provider: new StalledProvider(),
+      registry: new ToolRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: '*', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits: limits({ maxWallClockSeconds: 30 }),
+      workspaceRoot: workspace,
+    });
+
+    const running = loop.run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const timer = (loop as unknown as { deadlineTimer?: { hasRef?: () => boolean } }).deadlineTimer;
+    expect(timer?.hasRef?.()).toBe(true);
+
+    loop.cancel();
+    await running;
+  });
+
+  it('returns a cancelled report when the cancellation interrupts a tool', async () => {
+    const registry = new ToolRegistry();
+    registry.register(new SlowTool());
+
+    const provider = new ScriptedProvider([response('I will call the tool.', [call('slow', {})])]);
+
+    const task = new Task('task-cancel-tool', 'do the thing');
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry,
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: '*', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits: limits(),
+      workspaceRoot: workspace,
+    });
+
+    const running = loop.run();
+    // The user cancels the run while the tool is running.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    loop.cancel();
+
+    // The run ends with a report, and not with a failure of the loop.
+    const report = await running;
+
+    expect(report.outcome).toBe('cancelled');
+    expect(report.error).toMatch(/Cancelled/);
+    // The call is recorded, so that the history stays valid.
+    expect(report.results.some((result) => result.error === 'Cancelled')).toBe(true);
+  });
+
+  it('does not start a tool when the run was stopped while it waited for its permission', async () => {
+    const registry = new ToolRegistry();
+    const tool = new OutputTool('done');
+    registry.register(tool);
+
+    const provider = new ScriptedProvider([
+      response('I will call the tool.', [call('output', {})]),
+    ]);
+
+    const task = new Task('task-permission', 'do the thing');
+    // The loop cancels itself while it waits for the permission of the
+    // tool: the holder keeps the reference that the resolver needs.
+    const holder: { loop?: AgentLoop } = {};
+    holder.loop = new AgentLoop({
+      task,
+      provider,
+      registry,
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: '*', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits: limits(),
+      workspaceRoot: workspace,
+      permissionResolver: async () => {
+        // The user cancels the run while the tool waits for its
+        // permission: the tool must not start.
+        holder.loop?.cancel();
+        return 'allow';
+      },
+    });
+
+    const report = await holder.loop?.run();
+
+    expect(tool.calls).toBe(0);
+    expect(report.outcome).toBe('cancelled');
+  });
 });
 
 describe('the calls of tool of a run', () => {
@@ -256,10 +384,10 @@ describe('the calls of tool of a run', () => {
     expect(tool.calls).toBe(2);
     expect(report.toolCalls).toBe(2);
     expect(report.outcome).toBe('stopped');
-    expect(report.error).toMatch(/Tool call limit exhausted/);
+    expect(report.error).toMatch(/Tool call limit \(2\) exhausted/);
     // The refused call is recorded, so that the history stays valid.
     expect(report.results).toHaveLength(3);
-    expect(report.results[2]?.error).toMatch(/Tool call limit exhausted/);
+    expect(report.results[2]?.error).toMatch(/Tool call limit \(2\) exhausted/);
   });
 });
 
@@ -390,6 +518,33 @@ describe('the order of the budgets', () => {
       maxToolCalls: 1,
     });
 
+    expect(report.outcome).toBe('stopped');
+    expect(report.error).toMatch(/Iteration limit \(1\) exhausted/);
+  });
+
+  it('reports the iterations when a refused call exhausts several budgets at once', async () => {
+    // The second call of the batch finds every budget exhausted: the run
+    // reports the one that comes first in the order, and not the one of
+    // the budget that refused the call.
+    const registry = new ToolRegistry();
+    const tool = new OutputTool('done');
+    registry.register(tool);
+
+    const provider = new ScriptedProvider([
+      response('I will call the tool twice.', [
+        call('output', {}, 'call-1'),
+        call('output', {}, 'call-2'),
+      ]),
+    ]);
+
+    const { report } = await run(provider, registry, {
+      maxIterations: 1,
+      maxRequests: 1,
+      maxToolCalls: 1,
+    });
+
+    // The first call ran: the budget of the calls of tool allowed it.
+    expect(tool.calls).toBe(1);
     expect(report.outcome).toBe('stopped');
     expect(report.error).toMatch(/Iteration limit \(1\) exhausted/);
   });

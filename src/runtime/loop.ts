@@ -31,6 +31,7 @@ import type {
   ToolSchema,
 } from '../gateway/contracts.js';
 import { parseJsonObjectStrict } from '../gateway/json.js';
+import { redactValue } from '../security/redaction.js';
 import { resolveInstructions } from './context/discovery.js';
 import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
@@ -69,6 +70,23 @@ interface PendingToolCall {
  * bounded preview so clients cannot be flooded by a large command result.
  */
 const MAX_EVENT_OUTPUT_CHARS = 4000;
+
+/**
+ * The arguments of a call, without the secrets.
+ *
+ * The events are written to the session history and can be read by a
+ * client: a secret that the model put in the arguments of a call — a
+ * password, a token, the content of a file that holds a key — must not
+ * travel with the event.
+ *
+ * The tool itself receives the real arguments, and so does the user who
+ * approves the call: a redacted command would hide what it does.
+ */
+function redactArguments(
+  args: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+  return redactValue(args) as Record<string, unknown>;
+}
 
 export interface AgentLoopOptions {
   readonly task: Task;
@@ -403,7 +421,7 @@ export class AgentLoop implements EventEmitter {
         await this.emitEvent('tool_requested', {
           tool: toolCall.name,
           toolCallId: toolCall.id,
-          arguments: toolCall.arguments,
+          arguments: redactArguments(toolCall.arguments),
         });
 
         if (toolCall.error) {
@@ -433,10 +451,11 @@ export class AgentLoop implements EventEmitter {
 
         const tool = this.registry.get(toolCall.name);
         if (!tool) {
+          const reason = `Unknown tool: ${toolCall.name}`;
           const result: ToolResult = {
             toolCallId: toolCall.id,
             name: toolCall.name,
-            error: `Unknown tool: ${toolCall.name}`,
+            error: reason,
           };
           this.task.results.push(result);
           this.task.messages.push({
@@ -446,6 +465,16 @@ export class AgentLoop implements EventEmitter {
             // message tells it that the tool returned nothing.
             content: `The tool failed: ${result.error}`,
             toolCallId: toolCall.id,
+          });
+          // The call is refused: the event says so, like every other
+          // refusal, so that a client does not wait for a tool that will
+          // never run.
+          await this.emitEvent('tool_completed', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            ok: false,
+            error: reason,
+            durationMs: 0,
           });
           continue;
         }
@@ -465,7 +494,7 @@ export class AgentLoop implements EventEmitter {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
-            arguments: toolCall.arguments,
+            arguments: redactArguments(toolCall.arguments),
             risk: tool.spec.risk,
             decision: 'ask',
           });
@@ -529,7 +558,7 @@ export class AgentLoop implements EventEmitter {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
-            arguments: toolCall.arguments,
+            arguments: redactArguments(toolCall.arguments),
             risk: tool.spec.risk,
             decision: 'deny',
           });

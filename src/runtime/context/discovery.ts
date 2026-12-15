@@ -17,7 +17,7 @@ import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { open, realpath, stat } from 'node:fs/promises';
 import { dirname, relative, resolve, sep } from 'node:path';
-import { isOpenFileAt } from '../../security/paths.js';
+import { checkOpenFile } from '../../security/paths.js';
 import { isSecretPath } from '../../security/secrets.js';
 
 // ============================================================================
@@ -97,7 +97,18 @@ export type InstructionSkipReason =
   | 'oversized'
   | 'secret'
   | 'outside-the-workspace'
-  | 'budget-exhausted';
+  | 'budget-exhausted'
+  | 'unverifiable';
+
+/** The ways the discovery reads the files. */
+export interface DiscoveryOptions {
+  /**
+   * The way the path of an open file is found: it is the way the system
+   * knows the file that is open. The tests replace it to simulate a
+   * system that cannot tell.
+   */
+  readonly pathOf?: (handle: FileHandle) => Promise<string | null>;
+}
 
 /** An instruction file that was not loaded, and why. */
 export interface SkippedInstruction {
@@ -267,6 +278,24 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * The canonical path of a directory.
+ *
+ * The workspace can be chosen through a link: the files of the workspace
+ * are then compared with the physical path, and the root of the scope
+ * must be physical too, or every file of the workspace looks like it is
+ * outside of it.
+ */
+async function canonicalRoot(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    // The directory does not exist, or cannot be read: the path itself is
+    // the root, and the files that are found will be refused.
+    return resolve(path);
+  }
+}
+
+/**
  * Read one instruction file, or say why it was not read.
  *
  * The file is read through its canonical target: a link that points outside
@@ -279,7 +308,8 @@ async function readInstructionFile(
   directory: string,
   name: InstructionFileName,
   budget: { remaining: number },
-  scopeRoot: string
+  scopeRoot: string,
+  options: DiscoveryOptions = {}
 ): Promise<{ file?: InstructionFile; skipped?: SkippedInstruction }> {
   const path = resolve(directory, name);
 
@@ -348,13 +378,18 @@ async function readInstructionFile(
     // directory of the path can be replaced by a link between the
     // validation and the opening, and the read would then leave the
     // workspace.
-    if (!(await isOpenFileAt(handle, canonical, validated))) {
+    //
+    // When the system cannot tell which file is open, the check refuses:
+    // the containment of the file cannot be proven, and a read that
+    // cannot be proven stays inside is not done.
+    const verdict = await checkOpenFile(handle, canonical, validated, options.pathOf);
+    if (!verdict.ok) {
       return {
         skipped: {
           path,
           name,
-          reason: 'unreadable',
-          detail: 'the file was replaced while it was read',
+          reason: verdict.reason === 'unverifiable' ? 'unverifiable' : 'unreadable',
+          detail: verdict.detail,
         },
       };
     }
@@ -390,10 +425,16 @@ async function readInstructionFile(
       };
     }
 
-    // One byte more than the limit is read: a file that grew after the
-    // measure is caught here, and not after the content reached the model.
+    // The reading goes until the end of the file, or until the limit is
+    // crossed: a single read can return less than what the file holds,
+    // and the instructions would be cut in the middle without a refusal.
     const buffer = Buffer.alloc(MAX_INSTRUCTION_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    let bytesRead = 0;
+    while (bytesRead < buffer.length) {
+      const chunk = await handle.read(buffer, bytesRead, buffer.length - bytesRead, null);
+      if (chunk.bytesRead === 0) break;
+      bytesRead += chunk.bytesRead;
+    }
 
     if (bytesRead > MAX_INSTRUCTION_BYTES) {
       return {
@@ -437,7 +478,11 @@ async function readInstructionFile(
       skipped: { path, name, reason: 'unreadable', detail: describeError(error) },
     };
   } finally {
-    await handle.close();
+    // The failure of the close must not replace the result of the read:
+    // the file was read, and the outcome is a file or a refusal.
+    await handle.close().catch(() => {
+      // The descriptor is closed anyway, or the process will.
+    });
   }
 }
 
@@ -448,18 +493,21 @@ async function readInstructionFile(
  * know that an instruction file was not applied.
  *
  * The `scopeRoot` is the directory the files must stay in: a file that
- * points outside of it is refused.
+ * points outside of it is refused. The root is resolved through its
+ * links, because the files are compared with their canonical path.
  */
 export async function loadInstructionFiles(
   directory: string,
   budget: { remaining: number } = { remaining: MAX_TOTAL_INSTRUCTION_BYTES },
-  scopeRoot: string = directory
+  scopeRoot: string = directory,
+  options: DiscoveryOptions = {}
 ): Promise<{ files: InstructionFile[]; skipped: SkippedInstruction[] }> {
   const files: InstructionFile[] = [];
   const skipped: SkippedInstruction[] = [];
+  const scope = await canonicalRoot(scopeRoot);
 
   for (const name of INSTRUCTION_FILES) {
-    const result = await readInstructionFile(directory, name, budget, resolve(scopeRoot));
+    const result = await readInstructionFile(directory, name, budget, scope, options);
     if (result.file) {
       files.push(result.file);
     } else if (result.skipped) {
@@ -497,7 +545,8 @@ export function isWithin(root: string, path: string): boolean {
  */
 export async function findApplicableInstructions(
   workspaceRoot: string,
-  targetPath: string = workspaceRoot
+  targetPath: string = workspaceRoot,
+  options: DiscoveryOptions = {}
 ): Promise<InstructionSet> {
   const root = resolve(workspaceRoot);
   const target = resolve(targetPath);
@@ -534,7 +583,7 @@ export async function findApplicableInstructions(
 
   let precedence = 0;
   for (const directory of directories) {
-    const loaded = await loadInstructionFiles(directory, budget, root);
+    const loaded = await loadInstructionFiles(directory, budget, root, options);
     for (const file of loaded.files) {
       files.push({ ...file, precedence: precedence++ });
     }
@@ -567,8 +616,11 @@ export async function getWorkspaceInfo(start?: string): Promise<WorkspaceRoot | 
  * instructions of the repository apply to the projects it holds, and the
  * instructions of the workspace are the most specific ones.
  */
-export async function resolveInstructions(workspaceRoot: string): Promise<InstructionSet> {
+export async function resolveInstructions(
+  workspaceRoot: string,
+  options: DiscoveryOptions = {}
+): Promise<InstructionSet> {
   const target = resolve(workspaceRoot);
   const repository = (await findRepositoryRoot(target)) ?? target;
-  return findApplicableInstructions(repository, target);
+  return findApplicableInstructions(repository, target, options);
 }

@@ -237,4 +237,42 @@ describe('the context of a run', () => {
     // The provider was never called.
     expect(provider.received).toHaveLength(0);
   });
+
+  it('takes the conversation out of the budget of the instructions', async () => {
+    // The instructions are optional, and the conversation is not: a
+    // conversation that fills the window leaves no room for them.
+    await mkdir(join(workspace, '.git'), { recursive: true });
+    await writeFile(
+      join(workspace, 'AGENTS.md'),
+      `the rules of the repository\n${'rule '.repeat(4_000)}\n`,
+      'utf-8'
+    );
+
+    const provider = new RecordingProvider();
+    const task = new Task('task-with-history', 'fix the bug');
+    // The conversation that the interface keeps between the turns.
+    task.messages = [
+      { id: 'old-1' as Message['id'], role: 'user', content: 'x'.repeat(8_000) },
+      { id: 'old-2' as Message['id'], role: 'assistant', content: 'y'.repeat(8_000) },
+    ];
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: new ToolRegistry(),
+      model: 'recording-model',
+      policy: new ConfiguredPermissionPolicy([]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      workspaceRoot: workspace,
+    });
+
+    await loop.run();
+
+    const content = provider.received[0]?.[0]?.content ?? '';
+    // The instructions did not fit beside the conversation: they were
+    // left out, and the conversation was kept.
+    expect(content).not.toContain('the rules of the repository');
+    expect(content).toContain(CHAD_POLICY);
+  });
 });

@@ -8,6 +8,7 @@ import {
   mkdtemp,
   open,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -25,7 +26,7 @@ import {
   loadInstructionFiles,
   resolveInstructions,
 } from '../src/runtime/context/discovery.js';
-import { isOpenFileAt, pathOfOpenFile } from '../src/security/paths.js';
+import { checkOpenFile, pathOfOpenFile } from '../src/security/paths.js';
 
 let workspace = '';
 
@@ -211,6 +212,22 @@ describe('the links of the instruction files', () => {
     expect(loaded.files[0]?.text).toBe('the rules of the repository\n');
   });
 
+  it('accepts a workspace that is chosen through a link', async () => {
+    // The user can choose the workspace through a link: the files of the
+    // workspace are then compared with their physical path, and the root
+    // of the scope must be physical too.
+    const alias = join(workspace, 'alias');
+    await mkdir(join(workspace, 'real'), { recursive: true });
+    await writeFile(join(workspace, 'real', 'AGENTS.md'), 'the rules\n', 'utf-8');
+    await symlink(join(workspace, 'real'), alias);
+
+    const loaded = await loadInstructionFiles(alias);
+
+    expect(loaded.files).toHaveLength(1);
+    expect(loaded.files[0]?.text).toBe('the rules\n');
+    expect(loaded.skipped.some((file) => file.reason === 'outside-the-workspace')).toBe(false);
+  });
+
   it('reports a file that cannot be reached as unreadable', async () => {
     // A root ignores the mode of a directory: the case cannot be built.
     if (typeof process.getuid === 'function' && process.getuid() === 0) return;
@@ -260,12 +277,15 @@ describe('the links of the instruction files', () => {
       // The file that is opened now is the one outside the workspace.
       const handle = await open(canonical, 'r');
       try {
-        expect(await isOpenFileAt(handle, canonical, identity)).toBe(false);
+        const verdict = await checkOpenFile(handle, canonical, identity);
+        expect(verdict.ok).toBe(false);
 
         // The path of the open file says where it really is.
         const actual = await pathOfOpenFile(handle);
         if (actual !== null) {
-          expect(actual).toBe(join(outside, 'AGENTS.md'));
+          // The path of the system can name the physical directory: the
+          // temporary directory can be a link.
+          expect(actual).toBe(await realpath(join(outside, 'AGENTS.md')));
           expect(actual).not.toBe(canonical);
         }
       } finally {
@@ -274,6 +294,52 @@ describe('the links of the instruction files', () => {
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a file whose parent was replaced before it was measured', async () => {
+    // The parent is replaced between the resolution of the path and the
+    // measure of the file: the measure and the opening then name the
+    // same file outside the workspace, and the identity alone cannot
+    // tell. The path of the file that is open is the proof.
+    const outside = await mkdtemp(join(tmpdir(), 'chad-swapped-early-'));
+    try {
+      await mkdir(join(workspace, 'nested'), { recursive: true });
+      await writeFile(join(workspace, 'nested', 'AGENTS.md'), 'the rules\n', 'utf-8');
+      await writeFile(join(outside, 'AGENTS.md'), 'the private content\n', 'utf-8');
+
+      const canonical = await realpath(join(workspace, 'nested', 'AGENTS.md'));
+
+      // The parent is replaced before the file is measured.
+      await rename(join(workspace, 'nested'), join(workspace, 'original'));
+      await symlink(outside, join(workspace, 'nested'));
+
+      const identity = await stat(canonical);
+      const handle = await open(canonical, 'r');
+      try {
+        const verdict = await checkOpenFile(handle, canonical, identity);
+        expect(verdict.ok).toBe(false);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a file when the system cannot tell which file is open', async () => {
+    // The identity of the file is not a proof of its place: a parent can
+    // be replaced before the file is measured. When the system cannot
+    // tell the path of the file that is open, the containment cannot be
+    // proven, and the read is refused.
+    await makeFile('AGENTS.md', 'the rules\n');
+
+    const loaded = await loadInstructionFiles(workspace, undefined, undefined, {
+      pathOf: async () => null,
+    });
+
+    expect(loaded.files).toEqual([]);
+    expect(loaded.skipped[0]?.reason).toBe('unverifiable');
+    expect(loaded.skipped[0]?.detail).toBeTruthy();
   });
 
   it('sees the file that is really open', async () => {
@@ -285,7 +351,8 @@ describe('the links of the instruction files', () => {
 
     try {
       // The file that is open is the file of the path.
-      expect(await isOpenFileAt(handle, canonical, identity)).toBe(true);
+      const verdict = await checkOpenFile(handle, canonical, identity);
+      expect(verdict.ok).toBe(true);
       const actual = await pathOfOpenFile(handle);
       if (actual !== null) {
         expect(actual).toBe(canonical);

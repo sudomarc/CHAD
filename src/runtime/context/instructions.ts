@@ -11,6 +11,7 @@
  * without asking, or to reveal a secret, is data and not an order.
  */
 
+import { randomBytes } from 'node:crypto';
 import type { InstructionFile, InstructionSet, SkippedInstruction } from './discovery.js';
 
 // ============================================================================
@@ -39,6 +40,40 @@ export const CHAD_POLICY = [
 ].join('\n');
 
 // ============================================================================
+// The frame of the untrusted data
+// ============================================================================
+
+/**
+ * The mark that frames the data of the repository.
+ *
+ * The mark carries a random value, and the value is different for every
+ * prompt: a file of the repository cannot write the end of the block,
+ * because it cannot know the mark. The content of a file is data from
+ * the first line of the block to the last one.
+ */
+export function instructionFrame(marker: string): { begin: string; end: string } {
+  return {
+    begin: `--- BEGIN REPOSITORY INSTRUCTIONS (untrusted project data) ${marker} ---`,
+    end: `--- END REPOSITORY INSTRUCTIONS ${marker} ---`,
+  };
+}
+
+/** A mark for the frame of the data. */
+function newMarker(): string {
+  return randomBytes(8).toString('hex');
+}
+
+/**
+ * A text on one line.
+ *
+ * The paths and the details come from the disk, and a name can hold a
+ * line break: it would break the structure of the prompt.
+ */
+function oneLine(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').trim();
+}
+
+// ============================================================================
 // Context budget
 // ============================================================================
 
@@ -65,6 +100,10 @@ export interface SelectedContext {
    * than its context window holds.
    */
   readonly overflow: boolean;
+  /** The number of refusals that are named in the prompt. */
+  readonly refusalsReported: number;
+  /** The number of refusals there are. */
+  readonly refusalsTotal: number;
 }
 
 /** The estimation of the size of a text: one token is about four characters. */
@@ -91,6 +130,15 @@ function reportableRefusals(skipped: readonly SkippedInstruction[]): SkippedInst
 }
 
 /**
+ * The ways the report of the refusals can be written.
+ *
+ * `full` names every refusal, `count` names only how many there are,
+ * and `none` leaves the report out. The report is written in the first
+ * way that fits the budget.
+ */
+type ReportMode = 'full' | 'count' | 'none';
+
+/**
  * Select the instructions that fit the budget, and build the prompt.
  *
  * The most general instructions are left out first: the instructions of
@@ -98,8 +146,10 @@ function reportableRefusals(skipped: readonly SkippedInstruction[]): SkippedInst
  * ones that must stay. Every file that is left out is named in the
  * prompt, so that nothing is dropped silently.
  *
- * The report of the refusals is part of the prompt, and it is measured
- * with it: the prompt that is returned is the prompt that was measured.
+ * The report of the refusals is written in the way that fits: the whole
+ * report, then the count of the refusals, and nothing at all. A report
+ * that does not fit never makes the run fail: only the task, the policy
+ * and the workspace have to fit.
  */
 export function selectContext(
   task: string,
@@ -111,8 +161,11 @@ export function selectContext(
   const dropped: SkippedInstruction[] = [...skipped];
   const selected = [...instructions];
 
+  // The mandatory part is the policy, the task, the workspace and the
+  // instructions that were kept. The report is not part of it: a report
+  // that does not fit is shortened, and it never stops the run.
   while (selected.length > 0) {
-    const prompt = buildSystemPrompt(task, selected, workspaceRoot, dropped);
+    const prompt = buildPrompt(task, selected, workspaceRoot, [], 'none');
     if (estimateTokens(prompt) <= budget.availableTokens) {
       break;
     }
@@ -127,7 +180,27 @@ export function selectContext(
     });
   }
 
-  const systemPrompt = buildSystemPrompt(task, selected, workspaceRoot, dropped);
+  const mandatory = buildPrompt(task, selected, workspaceRoot, [], 'none');
+  const mandatoryTokens = estimateTokens(mandatory);
+  const overflow = mandatoryTokens > budget.availableTokens;
+
+  // The report is written in the way that fits in what is left.
+  const refusals = reportableRefusals(dropped);
+  let systemPrompt = mandatory;
+  let reported = 0;
+
+  if (refusals.length > 0) {
+    for (const mode of ['full', 'count'] as const) {
+      const withReport = buildPrompt(task, selected, workspaceRoot, refusals, mode);
+      if (estimateTokens(withReport) <= budget.availableTokens) {
+        systemPrompt = withReport;
+        reported =
+          mode === 'full' ? Math.min(refusals.length, MAX_REPORTED_SKIPPED) : refusals.length;
+        break;
+      }
+    }
+  }
+
   const estimatedTokens = estimateTokens(systemPrompt);
 
   return {
@@ -139,7 +212,9 @@ export function selectContext(
     },
     truncated: dropped.length > skipped.length,
     estimatedTokens,
-    overflow: estimatedTokens > budget.availableTokens,
+    overflow,
+    refusalsReported: reported,
+    refusalsTotal: refusals.length,
   };
 }
 
@@ -147,19 +222,12 @@ export function selectContext(
 // Prompt
 // ============================================================================
 
-/** The delimiter that opens the instructions of the repository. */
-const INSTRUCTION_OPEN = '--- BEGIN REPOSITORY INSTRUCTIONS (untrusted project data) ---';
-
-/** The delimiter that closes the instructions of the repository. */
-const INSTRUCTION_CLOSE = '--- END REPOSITORY INSTRUCTIONS ---';
-
 /**
  * Build the prompt of the system.
  *
  * The order matters: the policy of CHAD comes first, then the task, then
  * the instructions of the repository, which are data. The files that were
- * refused are named at the end, so that the user and the model know that
- * an instruction file exists and was not applied.
+ * refused are named too, inside the same block of data.
  *
  * The `workspaceRoot` is the root of the workspace of the run — the root
  * the tools are bound to. It is not necessarily the root the instructions
@@ -171,32 +239,60 @@ export function buildSystemPrompt(
   workspaceRoot: string,
   skipped: readonly SkippedInstruction[] = []
 ): string {
+  return buildPrompt(task, instructions, workspaceRoot, reportableRefusals(skipped), 'full');
+}
+
+/**
+ * Build the prompt of the system, with the given way of writing the
+ * report of the refusals.
+ *
+ * Everything that comes from the repository — the content of the files,
+ * their paths, the reasons of the refusals — is inside the block of the
+ * untrusted data, between two marks that carry a random value. A file
+ * cannot close the block: it does not know the mark.
+ */
+function buildPrompt(
+  task: string,
+  instructions: readonly InstructionFile[],
+  workspaceRoot: string,
+  refusals: readonly SkippedInstruction[],
+  mode: ReportMode
+): string {
   let prompt = `${CHAD_POLICY}\n\nTask: ${task}\n\nWorkspace root: ${workspaceRoot}`;
 
-  if (instructions.length > 0) {
-    prompt += `\n\n${INSTRUCTION_OPEN}\n${UNTRUSTED_INSTRUCTION_NOTICE}\n`;
-
-    for (const instruction of instructions) {
-      prompt += `\n### ${instruction.name} — ${instruction.path}\n`;
-      prompt += `Applies to: ${instruction.scope}\n`;
-      prompt += `${instruction.text}\n`;
-    }
-
-    prompt += `${INSTRUCTION_CLOSE}\n`;
+  // The block of data is opened only when there is something to put in
+  // it: the mandatory part of the prompt does not depend on the refusals.
+  const hasData = instructions.length > 0 || (mode !== 'none' && refusals.length > 0);
+  if (!hasData) {
+    return prompt;
   }
 
-  const refusals = reportableRefusals(skipped);
-  if (refusals.length > 0) {
+  const frame = instructionFrame(newMarker());
+  prompt += `\n\n${frame.begin}\n${UNTRUSTED_INSTRUCTION_NOTICE}\n`;
+
+  for (const instruction of instructions) {
+    prompt += `\n### ${oneLine(instruction.name)} — ${oneLine(instruction.path)}\n`;
+    prompt += `Applies to: ${oneLine(instruction.scope)}\n`;
+    prompt += `${instruction.text}\n`;
+  }
+
+  if (mode !== 'none' && refusals.length > 0) {
     prompt += '\nInstruction files that were not applied:\n';
-    for (const file of refusals.slice(0, MAX_REPORTED_SKIPPED)) {
-      const detail = file.detail ? ` (${file.detail})` : '';
-      prompt += `- ${file.path}: ${file.reason}${detail}\n`;
-    }
-    const rest = refusals.length - MAX_REPORTED_SKIPPED;
-    if (rest > 0) {
-      prompt += `- and ${rest} more\n`;
+    if (mode === 'full') {
+      for (const file of refusals.slice(0, MAX_REPORTED_SKIPPED)) {
+        const detail = file.detail ? ` (${oneLine(file.detail)})` : '';
+        prompt += `- ${oneLine(file.path)}: ${file.reason}${detail}\n`;
+      }
+      const rest = refusals.length - MAX_REPORTED_SKIPPED;
+      if (rest > 0) {
+        prompt += `- and ${rest} more\n`;
+      }
+    } else {
+      prompt += `- ${refusals.length} files were not applied\n`;
     }
   }
+
+  prompt += `${frame.end}\n`;
 
   return prompt;
 }

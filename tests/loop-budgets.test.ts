@@ -361,6 +361,41 @@ describe('the wall clock of a run', () => {
     expect(tool.calls).toBe(0);
     expect(report.outcome).toBe('cancelled');
   });
+
+  it('does not start a tool when the deadline is reached while it waits for its permission', async () => {
+    const registry = new ToolRegistry();
+    const tool = new OutputTool('done');
+    registry.register(tool);
+
+    const provider = new ScriptedProvider([
+      response('I will call the tool.', [call('output', {})]),
+    ]);
+
+    const task = new Task('task-deadline-permission', 'do the thing');
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry,
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: '*', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits: limits({ maxWallClockSeconds: 0.05 }),
+      workspaceRoot: workspace,
+      permissionResolver: async () => {
+        // The user takes too long to answer: the deadline of the run is
+        // reached while the tool waits for its permission, and the tool
+        // must not start.
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return 'allow';
+      },
+    });
+
+    const report = await loop.run();
+
+    expect(tool.calls).toBe(0);
+    expect(report.outcome).toBe('stopped');
+    expect(report.error).toMatch(/Wall-clock limit/);
+  }, 5_000);
 });
 
 describe('the calls of tool of a run', () => {

@@ -1028,6 +1028,14 @@ export class AgentLoop implements EventEmitter {
       throw new CancellationError('Cancelled');
     }
 
+    // The signal of the run may already be aborted: the deadline was
+    // reached while the tool waited for its permission. The work must
+    // not start: a tool that starts with an aborted signal does not watch
+    // it, and it can write its file while the run says that it stopped.
+    if (this.abortController.signal.aborted) {
+      throw this.stopError();
+    }
+
     let onAbort: (() => void) | undefined;
     const abortPromise = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(this.stopError());

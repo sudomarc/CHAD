@@ -21,6 +21,7 @@ import { parseRuntimeEvent } from '../../domain/events.js';
 import {
   MessageSchema,
   TaskRecordSchema,
+  ToolCallSchema,
   ToolResultSchema,
   describeIssues,
 } from '../../domain/schemas.js';
@@ -109,31 +110,6 @@ function generateId(prefix: string): string {
 }
 
 /**
- * Read the tool calls stored alongside a message.
- *
- * A malformed or missing value yields no tool calls instead of throwing: a
- * damaged row must not make the whole session unreadable.
- */
-function parseStoredToolCalls(value: string | null): ToolCall[] {
-  if (!value) return [];
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (!Array.isArray(parsed)) return [];
-
-    return parsed.filter(
-      (call): call is ToolCall =>
-        typeof call === 'object' &&
-        call !== null &&
-        typeof (call as ToolCall).id === 'string' &&
-        typeof (call as ToolCall).name === 'string'
-    );
-  } catch {
-    return [];
-  }
-}
-
-/**
  * A record of the persistence that does not match its schema.
  *
  * A corrupted record is reported when it is read: it does not reach the
@@ -146,6 +122,38 @@ export class CorruptedRecordError extends ChadError {
   }
 
   override readonly name = 'CorruptedRecordError';
+}
+
+/**
+ * Read the tool calls stored alongside a message.
+ *
+ * A missing value means that the message carries no call of a tool: the
+ * column is null when there is none. A value that is there, and that does
+ * not match the contract, is a corrupted record: it is reported, and it
+ * is not silently emptied.
+ */
+function parseStoredToolCalls(value: string | null, what: string): ToolCall[] {
+  if (value === null) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch (error) {
+    throw new CorruptedRecordError(
+      `The record ${what} is corrupted: the calls of tool are not valid JSON`,
+      error instanceof Error ? error : undefined
+    );
+  }
+
+  if (!Array.isArray(parsed)) {
+    throw new CorruptedRecordError(
+      `The record ${what} is corrupted: the calls of tool are not a list`
+    );
+  }
+
+  return parsed.map((call, index) =>
+    parseRecord(ToolCallSchema, call, `of the call of tool ${index} of ${what}`)
+  );
 }
 
 /**
@@ -528,7 +536,10 @@ export class SessionStore {
           id: row.message_id,
           role: row.role,
           content: row.content,
-          toolCalls: parseStoredToolCalls(row.tool_calls),
+          toolCalls: parseStoredToolCalls(
+            row.tool_calls,
+            `the message ${row.id} of the task ${taskId}`
+          ),
           toolCallId: row.tool_call_id ?? undefined,
         },
         `of the message ${row.id} of the task ${taskId}`

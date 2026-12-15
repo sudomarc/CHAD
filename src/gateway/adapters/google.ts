@@ -35,39 +35,46 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
  *
  * The shape belongs to the provider, and not to the domain: it is parsed
  * before the answer becomes the contract of the domain.
+ *
+ * An answer carries candidates or a usage: a body that carries neither
+ * is not an answer, and it is refused.
  */
-const GoogleResponseSchema = z.object({
-  candidates: z
-    .array(
-      z.object({
-        content: z
-          .object({
-            parts: z
-              .array(
-                z.object({
-                  text: z.string().optional(),
-                  functionCall: z
-                    .object({
-                      name: z.string(),
-                      args: z.record(z.string(), z.unknown()).optional(),
-                    })
-                    .optional(),
-                })
-              )
-              .optional(),
-          })
-          .optional(),
-        finishReason: z.string().nullable().optional(),
+const GoogleResponseSchema = z
+  .object({
+    candidates: z
+      .array(
+        z.object({
+          content: z
+            .object({
+              parts: z
+                .array(
+                  z.object({
+                    text: z.string().optional(),
+                    functionCall: z
+                      .object({
+                        name: z.string(),
+                        args: z.record(z.string(), z.unknown()).optional(),
+                      })
+                      .optional(),
+                  })
+                )
+                .optional(),
+            })
+            .optional(),
+          finishReason: z.string().nullable().optional(),
+        })
+      )
+      .optional(),
+    usageMetadata: z
+      .object({
+        promptTokenCount: z.number().optional(),
+        candidatesTokenCount: z.number().optional(),
       })
-    )
-    .optional(),
-  usageMetadata: z
-    .object({
-      promptTokenCount: z.number().optional(),
-      candidatesTokenCount: z.number().optional(),
-    })
-    .optional(),
-});
+      .optional(),
+  })
+  .refine((answer) => answer.candidates !== undefined || answer.usageMetadata !== undefined, {
+    message: 'the answer carries neither a candidate nor a usage',
+  });
 
 export class GoogleProvider implements Provider {
   readonly name = 'google' as const;
@@ -159,9 +166,8 @@ export class GoogleProvider implements Provider {
         // is read field by field: a fragment of another shape is refused.
         const chunk = parseProviderBody(this.name, GoogleResponseSchema, raw);
         const candidate = chunk.candidates?.[0];
-        if (!candidate) continue;
 
-        if (candidate.content?.parts) {
+        if (candidate?.content?.parts) {
           for (const part of candidate.content.parts) {
             if (part.text) {
               yield parseStreamChunk(this.name, { type: 'content', text: part.text });
@@ -178,7 +184,7 @@ export class GoogleProvider implements Provider {
           }
         }
 
-        if (candidate.finishReason) {
+        if (candidate?.finishReason) {
           // The reason why the stream ends is part of the answer: a
           // stream that was cut by the limit of the tokens is not a
           // finished answer.
@@ -186,16 +192,18 @@ export class GoogleProvider implements Provider {
             type: 'stop_reason',
             stopReason: googleStopReason(candidate.finishReason),
           });
+        }
 
-          if (chunk.usageMetadata) {
-            yield parseStreamChunk(this.name, {
-              type: 'usage',
-              usage: {
-                inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-                outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-              },
-            });
-          }
+        // The usage can come with the last fragment, and it can come
+        // alone: a fragment that carries no candidate carries the usage.
+        if (chunk.usageMetadata) {
+          yield parseStreamChunk(this.name, {
+            type: 'usage',
+            usage: {
+              inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
+              outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
+            },
+          });
         }
       }
     } catch (error) {

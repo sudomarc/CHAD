@@ -275,6 +275,57 @@ describe('the boundary of a provider', () => {
     expect((error as ProviderError).kind).toBe('invalid_response');
   });
 
+  it('refuses a text block of Anthropic that carries no text', async () => {
+    // The block says that it is a text, and it holds none: the answer is
+    // empty, and it must not be read as an empty success.
+    answerWith({ content: [{ type: 'text' }], stop_reason: 'end_turn' });
+
+    const error = await failureOf(
+      new AnthropicProvider({ apiKey: 'test-secret' }).request('claude-test', MESSAGES, [])
+    );
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
+  it('accepts a block of Anthropic that CHAD does not know', async () => {
+    // The API adds blocks: a block that CHAD does not read is not a
+    // malformed answer.
+    answerWith({ content: [{ type: 'thinking', thinking: 'hmm' }], stop_reason: 'end_turn' });
+
+    const response = await new AnthropicProvider({ apiKey: 'test-secret' }).request(
+      'claude-test',
+      MESSAGES,
+      []
+    );
+
+    expect(response.content).toBe('');
+  });
+
+  it('refuses an answer of Google that holds neither a candidate nor a usage', async () => {
+    answerWith({});
+
+    const error = await failureOf(
+      new GoogleProvider({ apiKey: 'test-secret' }).request('gemini-test', MESSAGES, [])
+    );
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
+  it('refuses an answer that holds a choice without a message', async () => {
+    // The choice says that the answer is over, and it carries no message:
+    // the answer is empty, and it must not be read as an empty success.
+    answerWith({ choices: [{ finish_reason: 'stop' }] });
+
+    const error = await failureOf(
+      new OpenAIProvider({ apiKey: 'sk-test-secret' }).request('gpt-test', MESSAGES, [])
+    );
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
   it('refuses an answer of Google whose shape is wrong', async () => {
     answerWith({ candidates: [{ content: { parts: 'a text' } }] });
 
@@ -307,6 +358,68 @@ describe('the boundary of a provider', () => {
 
     const provider = new AnthropicProvider({ apiKey: 'test-key' });
     const error = await failureOf(collect(provider.streamRequest('claude-test', MESSAGES, [])));
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
+  it('refuses a delta of Anthropic that says nothing about what it carries', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse(['data: {"type":"content_block_delta","delta":{}}']))
+    );
+
+    const provider = new AnthropicProvider({ apiKey: 'test-key' });
+    const error = await failureOf(collect(provider.streamRequest('claude-test', MESSAGES, [])));
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
+  it('refuses a fragment that carries neither a choice nor a usage', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse(['data: {}']))
+    );
+
+    const provider = new OpenAIProvider({ apiKey: 'test-key' });
+    const error = await failureOf(collect(provider.streamRequest('gpt-test', MESSAGES, [])));
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as ProviderError).kind).toBe('invalid_response');
+  });
+
+  it('accepts a fragment that carries a null usage', async () => {
+    // The documented shape of the fragments allows a null usage: a
+    // fragment that carries no usage says so with a null.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          'data: {"choices":[{"delta":{"content":"Hel"}}],"usage":null}',
+          'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}',
+        ])
+      )
+    );
+
+    const provider = new OpenAIProvider({ apiKey: 'test-key' });
+    const chunks = await collect(provider.streamRequest('gpt-test', MESSAGES, []));
+
+    expect(chunks.filter((chunk) => (chunk as { type: string }).type === 'content')).toHaveLength(
+      1
+    );
+  });
+
+  it('refuses a streamed usage that is not a count of tokens', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse(['data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":-1}}'])
+      )
+    );
+
+    const provider = new OpenAIProvider({ apiKey: 'test-key' });
+    const error = await failureOf(collect(provider.streamRequest('gpt-test', MESSAGES, [])));
 
     expect(error).toBeInstanceOf(ProviderError);
     expect((error as ProviderError).kind).toBe('invalid_response');
@@ -418,6 +531,45 @@ describe('the boundary of the persistence', () => {
     });
 
     expect(() => store.getTask('task-2')).toThrow(CorruptedRecordError);
+  });
+
+  it('reports a task whose time is corrupted', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-time', 'a task');
+    store.saveTask(task, sessionId);
+
+    store.transaction(() => {
+      (
+        store as unknown as {
+          db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } };
+        }
+      ).db
+        .prepare('UPDATE tasks SET created_at = ? WHERE id = ?')
+        .run('not-a-date', 'task-time');
+    });
+
+    expect(() => store.getTask('task-time')).toThrow(CorruptedRecordError);
+  });
+
+  it('reports a call of tool that is corrupted', () => {
+    const sessionId = store.createSession();
+    const task = new Task('task-calls', 'a task');
+    store.saveTask(task, sessionId);
+    store.saveMessage('task-calls', { id: 'm1', role: 'assistant', content: 'hello' });
+
+    store.transaction(() => {
+      (
+        store as unknown as {
+          db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } };
+        }
+      ).db
+        .prepare('UPDATE messages SET tool_calls = ? WHERE task_id = ?')
+        .run('[{"name":"read"}]', 'task-calls');
+    });
+
+    // The call of tool is there, and it does not match the contract: the
+    // record is reported, and it is not silently emptied.
+    expect(() => store.getTask('task-calls')).toThrow(CorruptedRecordError);
   });
 
   it('reports a result of a tool that is corrupted', () => {

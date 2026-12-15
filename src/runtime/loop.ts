@@ -178,7 +178,10 @@ export class AgentLoop implements EventEmitter {
       return this.finish('failed', 'Task is already terminal');
     }
 
-    this.startTime = Date.now();
+    // The elapsed time is measured with a monotonic clock: the clock of
+    // the system can step backwards, and a negative duration would be
+    // refused by the contract of the events.
+    this.startTime = performance.now();
 
     // Initialize task
     this.task.transition('running');
@@ -543,7 +546,11 @@ export class AgentLoop implements EventEmitter {
         }
 
         // Execute tool
-        const startTime = Date.now();
+        // The duration is measured with a monotonic clock, and rounded to
+        // a whole millisecond: the clock of the system can step
+        // backwards, and a negative duration would be refused by the
+        // contract of the events.
+        const startTime = performance.now();
         const context = {
           workspaceRoot: this.options.workspaceRoot ?? process.cwd(),
           sessionId: this.task.id,
@@ -552,7 +559,7 @@ export class AgentLoop implements EventEmitter {
         };
 
         const result = await tool.call(toolCall.arguments, context);
-        const durationMs = Date.now() - startTime;
+        const durationMs = Math.round(performance.now() - startTime);
 
         // Bound output
         let output = result.output ?? '';
@@ -857,7 +864,7 @@ export class AgentLoop implements EventEmitter {
   private checkLimits(): string | null {
     if (this.cancelled) return 'cancelled';
 
-    const elapsed = (Date.now() - this.startTime) / 1000;
+    const elapsed = (performance.now() - this.startTime) / 1000;
     if (elapsed >= this.limits.maxWallClockSeconds) {
       return `Wall-clock limit (${this.limits.maxWallClockSeconds}s) exhausted`;
     }
@@ -1001,7 +1008,7 @@ export class AgentLoop implements EventEmitter {
   }
 
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {
-    const elapsed = (Date.now() - this.startTime) / 1000;
+    const elapsed = (performance.now() - this.startTime) / 1000;
     return {
       taskId: this.task.id,
       status: this.task.status,

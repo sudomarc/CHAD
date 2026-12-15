@@ -213,8 +213,21 @@ The shape of a provider belongs to its adapter
 Google in their own adapter): the contracts of the domain hold no
 provider-specific HTTP object.
 
+The shape of a provider asks for the fields it needs. An answer of the
+OpenAI-compatible APIs carries the message of the model, and a fragment
+of its stream carries the delta that follows it: the two are two shapes,
+and a choice without a message is a malformed answer, and not an empty
+answer. A block of Anthropic that says that it is a text carries its
+text; a block that CHAD does not know is accepted, because the API adds
+them. A fragment that carries neither a choice nor a usage is not a
+fragment of an answer, and it is refused.
+
 The failure of a malformed answer is not retried: the same answer would be
 read the same way.
+
+The elapsed times of a run are measured with a monotonic clock: the clock
+of the system can step backwards, and a negative duration would be
+refused by the contract of the events.
 
 ## Runtime Events (`src/domain/events.ts`)
 

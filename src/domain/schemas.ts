@@ -36,6 +36,16 @@ export type ProviderName = z.infer<typeof ProviderNameSchema>;
 export const ModelNameSchema = z.string();
 export type ModelName = z.infer<typeof ModelNameSchema>;
 
+/**
+ * A time, in ISO 8601.
+ *
+ * The times of the persistence are read back as dates: a row that holds
+ * something else than a time is a corrupted record, and it is reported
+ * where it is read.
+ */
+export const IsoDateTimeSchema = z.iso.datetime();
+export type IsoDateTime = z.infer<typeof IsoDateTimeSchema>;
+
 // ============================================================================
 // Messages and tool calls
 // ============================================================================
@@ -144,9 +154,9 @@ export const TaskRecordSchema = z
     description: z.string(),
     status: TaskStatusSchema,
     /** The time of the creation, in ISO 8601. */
-    createdAt: z.string(),
+    createdAt: IsoDateTimeSchema,
     /** The time of the last change, in ISO 8601. */
-    updatedAt: z.string(),
+    updatedAt: IsoDateTimeSchema,
   })
   .readonly();
 export type TaskRecord = z.infer<typeof TaskRecordSchema>;
@@ -158,7 +168,7 @@ export const SessionRecordSchema = z
     provider: ProviderNameSchema,
     model: ModelNameSchema,
     /** The time of the creation, in ISO 8601. */
-    createdAt: z.string(),
+    createdAt: IsoDateTimeSchema,
   })
   .readonly();
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;

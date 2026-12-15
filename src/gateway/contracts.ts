@@ -10,7 +10,12 @@
 import { z } from 'zod';
 import type { Message, ModelName, ProviderName } from '../domain/contracts.js';
 import type { ModelResponse, ProviderCapabilities, ToolSchema } from '../domain/schemas.js';
-import { PartialToolCallSchema, ToolCallIdSchema, ToolCallSchema } from '../domain/schemas.js';
+import {
+  PartialToolCallSchema,
+  ToolCallIdSchema,
+  ToolCallSchema,
+  UsageSchema,
+} from '../domain/schemas.js';
 
 export type { ProviderName, ModelName, ToolCall } from '../domain/contracts.js';
 
@@ -54,7 +59,10 @@ export const StreamChunkSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('usage'),
-    usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
+    // The usage of a stream is the usage of the contract: a count of
+    // tokens that is negative, or that is not a whole number, is refused
+    // at the boundary of the provider.
+    usage: UsageSchema,
   }),
   z.object({
     /**

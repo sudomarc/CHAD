@@ -46,23 +46,53 @@ type AnthropicContentBlock =
   | { readonly type: 'tool_result'; readonly tool_use_id: string; readonly content: string };
 
 /**
+ * A block of the content of the Anthropic Messages API.
+ *
+ * The blocks that CHAD reads carry the fields they need: a text block
+ * without its text is a malformed answer, and not an empty answer. The
+ * blocks that CHAD does not know are accepted: the API adds them, and
+ * refusing them would refuse the answers of the models that use them.
+ */
+const AnthropicBlockSchema = z
+  .object({
+    type: z.string(),
+    text: z.string().optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    input: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((block, ctx) => {
+    if (block.type === 'text' && block.text === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a text block must carry its text',
+      });
+    }
+
+    if (block.type === 'tool_use') {
+      if (block.id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a call of a tool must carry its identifier',
+        });
+      }
+      if (block.name === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a call of a tool must carry its name',
+        });
+      }
+    }
+  });
+
+/**
  * The shape of the answer of the Anthropic Messages API.
  *
  * The shape belongs to the provider, and not to the domain: it is parsed
  * before the answer becomes the contract of the domain.
  */
 const AnthropicResponseSchema = z.object({
-  content: z
-    .array(
-      z.object({
-        type: z.string(),
-        text: z.string().optional(),
-        id: z.string().optional(),
-        name: z.string().optional(),
-        input: z.record(z.string(), z.unknown()).optional(),
-      })
-    )
-    .optional(),
+  content: z.array(AnthropicBlockSchema).optional(),
   stop_reason: z.string().nullable().optional(),
   usage: z
     .object({
@@ -77,36 +107,63 @@ const AnthropicResponseSchema = z.object({
  *
  * The shape belongs to the provider, and not to the domain: it is checked
  * before the event is read field by field.
+ *
+ * The events that CHAD reads carry the fields they need: a delta without
+ * its type says nothing about what it carries, and it is refused.
  */
-const AnthropicStreamEventSchema = z.object({
-  type: z.string(),
-  content_block: z
-    .object({
-      type: z.string().optional(),
-      id: z.string().optional(),
-      name: z.string().optional(),
-    })
-    .optional(),
-  delta: z
-    .object({
-      type: z.string().optional(),
-      text: z.string().optional(),
-      partial_json: z.string().optional(),
-      stop_reason: z.string().optional(),
-    })
-    .optional(),
-  usage: z
-    .object({
-      input_tokens: z.number().optional(),
-      output_tokens: z.number().optional(),
-    })
-    .optional(),
-  error: z
-    .object({
-      message: z.string().optional(),
-    })
-    .optional(),
-});
+const AnthropicStreamEventSchema = z
+  .object({
+    type: z.string(),
+    content_block: z
+      .object({
+        type: z.string().optional(),
+        id: z.string().optional(),
+        name: z.string().optional(),
+      })
+      .optional(),
+    delta: z
+      .object({
+        type: z.string().optional(),
+        text: z.string().optional(),
+        partial_json: z.string().optional(),
+        stop_reason: z.string().optional(),
+      })
+      .optional(),
+    usage: z
+      .object({
+        input_tokens: z.number().optional(),
+        output_tokens: z.number().optional(),
+      })
+      .optional(),
+    error: z
+      .object({
+        message: z.string().optional(),
+      })
+      .optional(),
+  })
+  .superRefine((event, ctx) => {
+    if (event.type === 'content_block_delta' && event.delta?.type === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a delta must carry its type',
+      });
+    }
+
+    if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
+      if (event.content_block.id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a call of a tool must carry its identifier',
+        });
+      }
+      if (event.content_block.name === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a call of a tool must carry its name',
+        });
+      }
+    }
+  });
 
 interface AnthropicMessage {
   readonly role: 'user' | 'assistant';

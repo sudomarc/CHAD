@@ -121,13 +121,12 @@ export abstract class OpenAICompatibleProvider implements Provider {
         // is read field by field: a fragment of another shape is refused.
         const chunk = parseProviderBody(this.name, OpenAIStreamChunkSchema, raw);
         const choice = chunk.choices?.[0];
-        if (!choice) continue;
 
-        if (choice.delta?.content) {
+        if (choice?.delta?.content) {
           yield parseStreamChunk(this.name, { type: 'content', text: choice.delta.content });
         }
 
-        if (choice.delta?.tool_calls) {
+        if (choice?.delta?.tool_calls) {
           for (const toolCall of choice.delta.tool_calls) {
             const index = toolCall.index ?? 0;
             const name = toolCall.function?.name ?? '';
@@ -151,7 +150,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
           }
         }
 
-        if (choice.finish_reason) {
+        if (choice?.finish_reason) {
           // The reason why the stream ends is part of the answer: a
           // stream that was cut by the limit of the tokens is not a
           // finished answer.
@@ -159,16 +158,18 @@ export abstract class OpenAICompatibleProvider implements Provider {
             type: 'stop_reason',
             stopReason: openAiStopReason(choice.finish_reason),
           });
+        }
 
-          if (chunk.usage) {
-            yield parseStreamChunk(this.name, {
-              type: 'usage',
-              usage: {
-                inputTokens: chunk.usage.prompt_tokens ?? 0,
-                outputTokens: chunk.usage.completion_tokens ?? 0,
-              },
-            });
-          }
+        // The usage can come with the last fragment, and it can come
+        // alone: a fragment that carries no choice carries the usage.
+        if (chunk.usage) {
+          yield parseStreamChunk(this.name, {
+            type: 'usage',
+            usage: {
+              inputTokens: chunk.usage.prompt_tokens ?? 0,
+              outputTokens: chunk.usage.completion_tokens ?? 0,
+            },
+          });
         }
       }
     } catch (error) {

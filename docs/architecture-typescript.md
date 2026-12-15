@@ -243,7 +243,7 @@ interface ToolContext {
 | `list` | read | read-only | List directory |
 | `glob` | read | read-only | Find files by pattern |
 | `grep` | read | read-only | Search file contents |
-| `shell` | execute | ask | Execute command (sandboxed) |
+| `shell` | execute | ask | Execute command (bounded; sandboxed when the policy enables it) |
 | `git_status` | read | read-only | Git status |
 | `git_diff` | read | read-only | Git diff |
 | `git_log` | read | read-only | Git log |

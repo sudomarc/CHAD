@@ -116,6 +116,12 @@ export interface ToolResult {
   readonly error?: string;
   /** The change the tool made to a file, when it made one. */
   readonly diff?: ToolDiff;
+  /** The exit code of the process, when the tool ran one. */
+  readonly exitCode?: number;
+  /** The number of bytes of the output, before the bound of the tool. */
+  readonly outputLength?: number;
+  /** Whether the tool cut the output, and said so. */
+  readonly truncated?: boolean;
 }
 
 // ============================================================================

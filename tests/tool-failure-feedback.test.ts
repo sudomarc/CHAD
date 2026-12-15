@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Task } from '../src/domain/contracts.js';
 import type { Message, ToolCallId, ToolResult } from '../src/domain/contracts.js';
-import type { ModelResponse, Provider, ToolSchema } from '../src/gateway/contracts.js';
+import type { RuntimeEvent } from '../src/domain/events.js';
+import type { ModelResponse, Provider, StreamChunk, ToolSchema } from '../src/gateway/contracts.js';
 import { AgentLoop } from '../src/runtime/loop.js';
 import type { PermissionRequest } from '../src/runtime/loop.js';
 import { ConfiguredPermissionPolicy } from '../src/runtime/permissions/policy.js';
@@ -99,6 +100,52 @@ class ScriptedProvider implements Provider {
   }
 }
 
+/** Provider that streams a scripted list of chunks. */
+class StreamingProvider implements Provider {
+  readonly name = 'streaming';
+  readonly received: Message[][] = [];
+
+  constructor(private readonly script: StreamChunk[][]) {}
+
+  capabilitiesFor() {
+    return {
+      model: 'streaming-model',
+      provider: this.name,
+      streaming: true,
+      toolCalling: true,
+      vision: false,
+      structuredOutput: false,
+      maxTokens: 1024,
+      contextWindow: 8192,
+    };
+  }
+
+  async request(_model: string, messages: readonly Message[], _tools: readonly ToolSchema[]) {
+    this.received.push([...messages]);
+    const next = this.script.shift();
+    if (!next) throw new Error('StreamingProvider ran out of responses');
+    return {
+      content: '',
+      toolCalls: [],
+      stopReason: 'end_turn' as const,
+      model: 'streaming-model',
+    };
+  }
+
+  async *streamRequest(
+    _model: string,
+    messages: readonly Message[],
+    _tools: readonly ToolSchema[]
+  ): AsyncIterable<StreamChunk> {
+    this.received.push([...messages]);
+    const next = this.script.shift();
+    if (!next) throw new Error('StreamingProvider ran out of responses');
+    for (const chunk of next) {
+      yield chunk;
+    }
+  }
+}
+
 function response(
   content: string,
   toolCalls: ModelResponse['toolCalls'] = [],
@@ -127,6 +174,8 @@ async function run(
   options: {
     readonly policy?: ConfiguredPermissionPolicy;
     readonly permissionResolver?: (request: PermissionRequest) => Promise<'allow' | 'deny'>;
+    readonly streaming?: boolean;
+    readonly onEvent?: { emit: (event: RuntimeEvent) => Promise<void> };
   } = {}
 ) {
   const task = new Task('task-failure', 'do the thing');
@@ -139,7 +188,9 @@ async function run(
     policy: options.policy ?? new ConfiguredPermissionPolicy([{ tool: '*', decision: 'allow' }]),
     sandboxPolicy: DEFAULT_SANDBOX_POLICY,
     limits,
+    ...(options.streaming ? { streaming: true } : {}),
     ...(options.permissionResolver ? { permissionResolver: options.permissionResolver } : {}),
+    ...(options.onEvent ? { onEvent: options.onEvent } : {}),
   });
 
   const report = await loop.run();
@@ -297,5 +348,89 @@ describe('the reason why the provider stopped', () => {
     expect(report.outcome).toBe('stopped');
     // The call was not run: the answer was cut in the middle.
     expect(tool.calls).toHaveLength(0);
+  });
+
+  it('keeps the turn of the assistant before the results of its calls', async () => {
+    // A provider expects the call to precede its result: the history is
+    // rejected otherwise.
+    const registry = new ToolRegistry();
+    registry.register(new EchoTool());
+
+    const provider = new ScriptedProvider([
+      response('half a call', [call('echo', { text: 'go' })], 'max_tokens'),
+    ]);
+
+    const { task } = await run(provider, registry);
+
+    const assistant = task.messages.findIndex((message) => message.role === 'assistant');
+    const tool = task.messages.findIndex((message) => message.role === 'tool');
+    expect(assistant).toBeGreaterThanOrEqual(0);
+    expect(tool).toBeGreaterThan(assistant);
+  });
+
+  it('honours the cancellation that arrives with the events', async () => {
+    // The listener cancels the run when the answer arrives: the run is
+    // cancelled, and not stopped.
+    const provider = new ScriptedProvider([
+      response('the answer was cut in the middle', [], 'max_tokens'),
+    ]);
+
+    const loopRef: { cancel?: () => void } = {};
+    const provider2 = provider;
+
+    const task = new Task('task-cancelled', 'do the thing');
+    const loop = new AgentLoop({
+      task,
+      provider: provider2,
+      registry: new ToolRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: '*', decision: 'allow' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      onEvent: {
+        emit: async (event: RuntimeEvent) => {
+          if (event.type === 'model_response_received') {
+            loopRef.cancel?.();
+          }
+        },
+      },
+    });
+
+    loopRef.cancel = () => loop.cancel();
+
+    const report = await loop.run();
+
+    expect(report.outcome).toBe('cancelled');
+  });
+});
+
+describe('the reason why a stream stopped', () => {
+  it('ends the run as cut short when the stream reached the limit', async () => {
+    // The provider streams the answer and says that it was cut by the
+    // limit of the tokens: the answer is not a finished one.
+    const provider = new StreamingProvider([
+      [
+        { type: 'content', text: 'the answer was cut in the middle' },
+        { type: 'stop_reason', stopReason: 'max_tokens' },
+      ],
+    ]);
+
+    const { report } = await run(provider, new ToolRegistry(), { streaming: true });
+
+    expect(report.outcome).toBe('stopped');
+    expect(report.error).toMatch(/cut short/i);
+  });
+
+  it('finishes the run when the stream ended normally', async () => {
+    const provider = new StreamingProvider([
+      [
+        { type: 'content', text: 'the whole answer' },
+        { type: 'stop_reason', stopReason: 'end_turn' },
+      ],
+    ]);
+
+    const { report } = await run(provider, new ToolRegistry(), { streaming: true });
+
+    expect(report.outcome).toBe('completed');
   });
 });

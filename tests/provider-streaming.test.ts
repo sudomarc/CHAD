@@ -137,6 +137,27 @@ describe('OpenAIProvider streaming', () => {
     expect(response.toolCalls).toHaveLength(1);
     expect(response.toolCalls[0]?.error).toMatch(/not valid JSON/);
   });
+
+  it('carries the reason why the stream stopped', async () => {
+    // A stream that was cut by the limit of the tokens is not a finished
+    // answer: the reason must travel with the stream.
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"Hel"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+        'data: [DONE]',
+      ])
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OpenAIProvider({ apiKey: 'test-key' });
+    const chunks = await collect(
+      provider.streamRequest('gpt-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
+    );
+
+    const stop = chunks.find((chunk) => chunk.type === 'stop_reason');
+    expect(stop).toMatchObject({ stopReason: 'max_tokens' });
+  });
 });
 
 describe('AnthropicProvider streaming', () => {
@@ -190,6 +211,26 @@ describe('AnthropicProvider streaming', () => {
       expect(toolCall.toolCall.error).toMatch(/not valid JSON/);
       expect(toolCall.toolCall.arguments).toEqual({});
     }
+  });
+
+  it('carries the reason why the stream stopped', async () => {
+    // A message that was cut by the limit of the tokens is not a finished
+    // answer: the reason must travel with the stream.
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}',
+        'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"input_tokens":11,"output_tokens":5}}',
+      ])
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new AnthropicProvider({ apiKey: 'test-key' });
+    const chunks = await collect(
+      provider.streamRequest('claude-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
+    );
+
+    const stop = chunks.find((chunk) => chunk.type === 'stop_reason');
+    expect(stop).toMatchObject({ stopReason: 'max_tokens' });
   });
 });
 
@@ -354,6 +395,28 @@ describe('GoogleProvider message formatting', () => {
       { function_response: { name: 'read', response: { content: 'a contents' } } },
       { function_response: { name: 'read', response: { content: 'b contents' } } },
     ]);
+  });
+});
+
+describe('GoogleProvider streaming', () => {
+  it('carries the reason why the stream stopped', async () => {
+    // A stream that was cut by the limit of the tokens is not a finished
+    // answer: the reason must travel with the stream.
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        'data: {"candidates":[{"content":{"parts":[{"text":"Hel"}]}}]}',
+        'data: {"candidates":[{"content":{"parts":[]},"finishReason":"MAX_TOKENS"}]}',
+      ])
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new GoogleProvider({ apiKey: 'test-key' });
+    const chunks = await collect(
+      provider.streamRequest('gemini-test', [{ id: 'm1', role: 'user', content: 'hi' }], [])
+    );
+
+    const stop = chunks.find((chunk) => chunk.type === 'stop_reason');
+    expect(stop).toMatchObject({ stopReason: 'max_tokens' });
   });
 });
 

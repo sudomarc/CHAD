@@ -18,6 +18,7 @@ import {
   providerErrorFromStatus,
   providerStreamError,
 } from '../errors.js';
+import { googleStopReason } from '../stop-reason.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -128,6 +129,14 @@ export class GoogleProvider implements Provider {
         }
 
         if (candidate.finishReason) {
+          // The reason why the stream ends is part of the answer: a
+          // stream that was cut by the limit of the tokens is not a
+          // finished answer.
+          yield {
+            type: 'stop_reason',
+            stopReason: googleStopReason(candidate.finishReason),
+          };
+
           if (chunk.usageMetadata) {
             yield {
               type: 'usage',
@@ -346,14 +355,7 @@ export class GoogleProvider implements Provider {
       }
     }
 
-    const stopReason =
-      candidate.finishReason === 'STOP'
-        ? 'end_turn'
-        : candidate.finishReason === 'MAX_TOKENS'
-          ? 'max_tokens'
-          : candidate.finishReason === 'FUNCTION_CALL'
-            ? 'tool_use'
-            : 'error';
+    const stopReason = googleStopReason(candidate.finishReason ?? '');
 
     return {
       content,

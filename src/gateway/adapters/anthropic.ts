@@ -20,6 +20,7 @@ import {
   providerStreamError,
 } from '../errors.js';
 import { parseJsonObjectStrict } from '../json.js';
+import { anthropicStopReason } from '../stop-reason.js';
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -181,6 +182,14 @@ export class AnthropicProvider implements Provider {
             currentToolCallId = null;
           }
         } else if (chunk.type === 'message_delta') {
+          // The reason why the message ends is part of the answer: a
+          // message that was cut by the limit of the tokens is not a
+          // finished answer.
+          const stopReason = chunk.delta?.stop_reason;
+          if (stopReason) {
+            yield { type: 'stop_reason', stopReason: anthropicStopReason(stopReason) };
+          }
+
           if (chunk.usage) {
             yield {
               type: 'usage',
@@ -388,14 +397,7 @@ export class AnthropicProvider implements Provider {
       }
     }
 
-    const stopReason =
-      response.stop_reason === 'end_turn'
-        ? 'end_turn'
-        : response.stop_reason === 'max_tokens'
-          ? 'max_tokens'
-          : response.stop_reason === 'tool_use'
-            ? 'tool_use'
-            : 'error';
+    const stopReason = anthropicStopReason(response.stop_reason ?? '');
 
     return {
       content,

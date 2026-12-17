@@ -167,7 +167,12 @@ export class ShellTool extends BaseTool {
       context.abortSignal
     );
 
-    return { ...result, command: requested };
+    // A command that never started did not run: it carries no command,
+    // so the report of the run does not name it as a failed check.
+    const neverStarted =
+      result.error === 'Command cancelled' ||
+      (result.error?.startsWith('Failed to start command:') ?? false);
+    return neverStarted ? result : { ...result, command: requested };
   }
 
   private buildBwrapArgs(cwd: string): string[] {

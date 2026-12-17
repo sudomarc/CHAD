@@ -37,6 +37,8 @@ describe('the execution of a command', () => {
     expect(result.error).toBeUndefined();
     expect(result.output?.trim()).toBe('hello');
     expect(result.exitCode).toBe(0);
+    // The command ran: the result names it for the report of the run.
+    expect(result.command).toBe('echo hello');
   });
 
   it('reports the exit code and the error output of a command that fails', async () => {
@@ -76,6 +78,8 @@ describe('the execution of a command', () => {
     );
 
     expect(result.error).toMatch(/cancelled/i);
+    // The command never started: it is not a check that ran and failed.
+    expect(result.command).toBeUndefined();
   });
 });
 

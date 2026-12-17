@@ -42,14 +42,14 @@ class WriteTool extends BaseTool {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: `Written ${path}`,
-      diff: { path: this.path, before: '', after: content },
+      diff: { path: path ?? this.path, before: '', after: content },
     };
   }
 }
 
 /** A tool that reads a file. */
 class ReadTool extends BaseTool {
-  constructor() {
+  constructor(private readonly failure?: string) {
     super({
       name: 'read',
       description: 'Read a file',
@@ -62,6 +62,9 @@ class ReadTool extends BaseTool {
 
   protected async execute(args: unknown, _context: ToolContext): Promise<ToolResult> {
     const { path } = args as { path: string };
+    if (this.failure) {
+      return { toolCallId: '' as ToolCallId, name: this.spec.name, error: this.failure };
+    }
     return { toolCallId: '' as ToolCallId, name: this.spec.name, output: `the content of ${path}` };
   }
 }
@@ -316,5 +319,50 @@ describe('the report of a run', () => {
     // No check ran: the claim of the answer is not verified.
     expect(report.checksRun).toEqual([]);
     expect(report.unverified.some((note) => note.includes('no check ran in this run'))).toBe(true);
+  });
+
+  it('does not count a failed read as a read back', async () => {
+    const registry = new ToolRegistry();
+    registry.register(new WriteTool('notes.md'));
+    registry.register(new ReadTool('the read was refused'));
+
+    const provider = new ScriptedProvider([
+      response('I will write the file.', [call('write', { path: 'notes.md', content: 'hello' })]),
+      response('I will read it back.', [call('read', { path: 'notes.md' }, 'call-2')]),
+      response('The file is written.'),
+    ]);
+
+    const report = await run(provider, registry);
+
+    expect(report.unverified.some((note) => note.includes('was not read back'))).toBe(true);
+  });
+
+  it('knows one file under two spellings of its path', async () => {
+    const registry = new ToolRegistry();
+    registry.register(new WriteTool('notes.md'));
+    registry.register(new ReadTool());
+
+    const provider = new ScriptedProvider([
+      response('I will write the file.', [
+        call('write', { path: 'notes.md', content: 'hello' }),
+        call('write', { path: './notes.md', content: 'hello again' }, 'call-2'),
+      ]),
+      response('I will read it back.', [call('read', { path: './notes.md' }, 'call-3')]),
+      response('The file is written.'),
+    ]);
+
+    const report = await run(provider, registry);
+
+    expect(report.filesChanged).toEqual([join(workspace, 'notes.md')]);
+    expect(report.unverified).toEqual([]);
+  });
+
+  it('does not doubt an answer that claims no check', async () => {
+    const provider = new ScriptedProvider([response('I ran into an error; no tests were run.')]);
+
+    const report = await run(provider, new ToolRegistry());
+
+    expect(report.checksRun).toEqual([]);
+    expect(report.unverified).toEqual([]);
   });
 });

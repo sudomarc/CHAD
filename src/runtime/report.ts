@@ -25,9 +25,11 @@ const READ_TOOL = 'read';
  * that doubts too much is a report that is not read.
  */
 const CHECK_CLAIMS: readonly RegExp[] = [
-  /\bI (?:just |already )?(?:ran|executed|verified)\b/i,
-  /\btests? (?:pass|passed|passing)\b/i,
-  /\b(?:lint|typecheck|type-check|build|checks?) (?:pass|passed|passes|succeeded)\b/i,
+  // The verb needs a check as its object: "I ran into an error" is not
+  // a claim that a check ran.
+  /\bI (?:just |already )?(?:ran|executed|verified) (?:the |a |an |all |my )?(?:tests?|checks?|lint|typecheck|type-check|build|command)\b/i,
+  /(?<!\bno )\btests? (?:pass|passed|passing)\b/i,
+  /(?<!\bno )\b(?:lint|typecheck|type-check|build|checks?) (?:pass|passed|passes|succeeded)\b/i,
 ];
 
 /** Whether a text claims that a check ran. */
@@ -42,6 +44,8 @@ export function claimsACheck(text: string): boolean {
  * It answers two questions: what changed, and what was not verified.
  */
 export class RunLedger {
+  constructor(private readonly workspaceRoot: string = process.cwd()) {}
+
   /** The files that were changed, with the order of the change. */
   private readonly changes = new Map<string, number>();
   /** The files that were read, with the order of the read. */
@@ -54,27 +58,26 @@ export class RunLedger {
   /** The order of the events of the run. */
   private order = 0;
 
-  /**
-   * Note a call of a tool.
-   *
-   * The read of a file is what verifies a change: a file that was
-   * changed and read back afterwards was seen.
-   */
-  noteCall(tool: string, args: Readonly<Record<string, unknown>>): void {
-    this.order++;
-    if (tool !== READ_TOOL) return;
-
-    const path = args.path;
-    if (typeof path !== 'string' || path.length === 0) return;
-    this.reads.set(path, this.order);
+  /** The identity of a file: one path, whatever spelling named it. */
+  private identity(path: string): string {
+    return resolve(this.workspaceRoot, path);
   }
 
   /** Note the result of a tool. */
-  noteResult(name: string, result: ToolResult): void {
+  noteResult(name: string, result: ToolResult, args?: Readonly<Record<string, unknown>>): void {
     this.order++;
 
     if (result.diff) {
-      this.changes.set(result.diff.path, this.order);
+      this.changes.set(this.identity(result.diff.path), this.order);
+    }
+
+    // A read verifies a change only when it succeeded: a refused or
+    // failed read never saw the file.
+    if (name === READ_TOOL && !result.error && args) {
+      const path = args.path;
+      if (typeof path === 'string' && path.length > 0) {
+        this.reads.set(this.identity(path), this.order);
+      }
     }
 
     if (result.command) {

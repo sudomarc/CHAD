@@ -128,7 +128,7 @@ export class AgentLoop implements EventEmitter {
   private toolCalls = 0;
   private actions: ActionPerformed[] = [];
   /** What the run did, and what it did not verify. */
-  private readonly ledger = new RunLedger();
+  private readonly ledger: RunLedger;
   /** The answer of the model, when the run reached one. */
   private finalAnswer?: string;
 
@@ -140,6 +140,7 @@ export class AgentLoop implements EventEmitter {
     this.policy = options.policy;
     this.sandboxPolicy = options.sandboxPolicy;
     this.limits = options.limits;
+    this.ledger = new RunLedger(options.workspaceRoot ?? process.cwd());
     this.eventBus = new EventBus();
     this.abortController = new AbortController();
 
@@ -430,10 +431,6 @@ export class AgentLoop implements EventEmitter {
           arguments: redactArguments(toolCall.arguments),
         });
 
-        // The ledger knows what the run asked for: a read of a file is
-        // what verifies a change.
-        this.ledger.noteCall(toolCall.name, toolCall.arguments);
-
         if (toolCall.error) {
           // The call cannot be executed: report the error as its result.
           const refused: ToolResult = {
@@ -602,7 +599,7 @@ export class AgentLoop implements EventEmitter {
 
         // The ledger knows what the tool did: the file it changed, the
         // command it ran, and whether it failed.
-        this.ledger.noteResult(toolCall.name, result);
+        this.ledger.noteResult(toolCall.name, result, toolCall.arguments);
 
         // Bound output
         let output = result.output ?? '';

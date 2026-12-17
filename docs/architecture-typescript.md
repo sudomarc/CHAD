@@ -157,6 +157,9 @@ interface TaskReport {
   toolCalls: number;
   wallClockSeconds: number;
   actions: ActionPerformed[];
+  // The files that the tools changed, the checks that ran, and the
+  // things that were not verified. A field is empty when nothing fills
+  // it: the report never invents a file or a check.
   filesChanged: string[];
   checksRun: string[];
   unverified: string[];
@@ -165,7 +168,7 @@ interface TaskReport {
 }
 
 interface ActionPerformed {
-  kind: "model_request" | "tool_call";
+  kind: "model_request" | "tool_call" | "notice";
   target: string;
   ok: boolean;
   detail: string;
@@ -228,6 +231,31 @@ read the same way.
 The elapsed times of a run are measured with a monotonic clock: the clock
 of the system can step backwards, and a negative duration would be
 refused by the contract of the events.
+
+### The budgets of a run (`src/runtime/budgets.ts`)
+
+The budgets of a run are maxima, and not checks between two iterations:
+
+- the wall clock is a deadline: a timer stops the run when it is reached, whether the runtime is waiting for the provider or for a tool. The report says that the wall clock was exhausted, and not that the run was cancelled;
+- the number of the calls of tool never exceeds its limit: the call is refused before it is counted;
+- the limit of the output counts the bytes of the UTF-8 encoding, and the output that is kept — with the text that marks the truncation — never exceeds it;
+- the limits are checked where they are given to the runtime (`validateLoopLimits`): they must be positive and finite, and the counts must be whole numbers.
+
+The budgets are checked in a fixed order — the wall clock, the iterations, the requests, the calls of tool — and a run that reaches several of them at once reports the one that comes first in this order.
+
+### The report of a run (`src/runtime/report.ts`)
+
+The report is the last thing the user reads: it must say what happened, and nothing else.
+
+The ledger of the run keeps the facts — the files that the tools changed, the commands they ran, the calls that failed — and the report is built from them:
+
+- `filesChanged` holds the absolute path of every file that a tool changed;
+- `checksRun` holds the commands that ran, with their outcome: `bun test — passed`, or `bun test — failed: …`;
+- `unverified` holds the things that were not verified in this run: a tool that failed, a call that was announced and never executed, a file that was changed and not read back, and an answer that says that a check ran when no check ran.
+
+A call that never ran is not a tool that failed: the report says `the call of the tool X was not completed: …` for a refusal, a limit or a cancellation, and `the tool X failed: …` for a tool that ran and failed.
+
+A run that changed nothing reports nothing.
 
 ## Runtime Events (`src/domain/events.ts`)
 
@@ -305,7 +333,7 @@ interface ToolContext {
 | `list` | read | read-only | List directory |
 | `glob` | read | read-only | Find files by pattern |
 | `grep` | read | read-only | Search file contents |
-| `shell` | execute | ask | Execute command (sandboxed) |
+| `shell` | execute | ask | Execute command (bounded; sandboxed when the policy enables it) |
 | `git_status` | read | read-only | Git status |
 | `git_diff` | read | read-only | Git diff |
 | `git_log` | read | read-only | Git log |
@@ -399,7 +427,7 @@ const ConfigSchema = z.object({
   maxIterations: z.int().positive().default(10),
   maxRequests: z.int().positive().default(20),
   maxToolCalls: z.int().positive().default(40),
-  maxWallClockSeconds: z.int().positive().default(600),
+  maxWallClockSeconds: z.number().positive().default(600),
   maxOutputBytes: z.int().positive().default(1_000_000),
   logLevel: z.enum(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]).default("INFO"),
   // Future: permissions, sandbox, context, etc.

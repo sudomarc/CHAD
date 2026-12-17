@@ -315,6 +315,29 @@ async function runTask(taskDescription: string, options: RunOptions): Promise<vo
     }
   }
 
+  // What the run did, and what it did not verify. The fields are empty
+  // when nothing fills them: the report never invents a file or a check.
+  if (report.filesChanged.length > 0) {
+    console.log('  files changed:');
+    for (const file of report.filesChanged) {
+      console.log(`    - ${file}`);
+    }
+  }
+
+  if (report.checksRun.length > 0) {
+    console.log('  checks run:');
+    for (const check of report.checksRun) {
+      console.log(`    - ${check}`);
+    }
+  }
+
+  if (report.unverified.length > 0) {
+    console.log('  unverified:');
+    for (const note of report.unverified) {
+      console.log(`    - ${note}`);
+    }
+  }
+
   // Exit code based on outcome
   if (report.outcome === 'completed') process.exit(0);
   if (report.outcome === 'waiting_for_permission') process.exit(1);

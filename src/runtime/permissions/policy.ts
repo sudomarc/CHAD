@@ -22,7 +22,7 @@ export interface PermissionPolicy {
 // ============================================================================
 
 export class DefaultDenyPolicy implements PermissionPolicy {
-  decide(): PermissionDecision {
+  decide(_tool: string, _args?: Readonly<Record<string, unknown>>): PermissionDecision {
     return 'deny';
   }
 
@@ -46,7 +46,7 @@ export class ReadOnlyPolicy implements PermissionPolicy {
     'git_log',
   ]);
 
-  decide(tool: string): PermissionDecision {
+  decide(tool: string, _args?: Readonly<Record<string, unknown>>): PermissionDecision {
     return this.readOnlyTools.has(tool) ? 'allow' : 'deny';
   }
 
@@ -66,19 +66,35 @@ export class ConfiguredPermissionPolicy implements PermissionPolicy {
     this.rules = [...rules];
   }
 
+  /**
+   * The decision of the policy.
+   *
+   * A rule that carries patterns is more specific than a rule without: it
+   * is the rule that scopes a decision to an exact action — a path, a
+   * branch, a file. The most specific rule that matches wins, whatever
+   * the order of the rules is: a rule that names a path must not be
+   * shadowed by a rule that names only the tool.
+   *
+   * The decision is deterministic: the same rules and the same arguments
+   * always give the same answer.
+   */
   decide(tool: string, args: Readonly<Record<string, unknown>>): PermissionDecision {
-    // Check rules in order (first match wins)
+    // The rules that carry patterns are the specific ones.
     for (const rule of this.rules) {
-      if (this.matchTool(rule.tool, tool)) {
-        if (rule.patterns) {
-          if (this.matchPatterns(rule.patterns, args)) {
-            return rule.decision;
-          }
-        } else {
-          return rule.decision;
-        }
+      if (!rule.patterns) continue;
+      if (this.matchTool(rule.tool, tool) && this.matchPatterns(rule.patterns, args)) {
+        return rule.decision;
       }
     }
+
+    // Then the rules that name only the tool.
+    for (const rule of this.rules) {
+      if (rule.patterns) continue;
+      if (this.matchTool(rule.tool, tool)) {
+        return rule.decision;
+      }
+    }
+
     return 'deny'; // Default deny
   }
 

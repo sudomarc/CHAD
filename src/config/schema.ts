@@ -23,7 +23,6 @@ export const ConfigSchema = z.object({
   maxToolCalls: z.number().int().positive().default(40).describe('Maximum tool calls'),
   maxWallClockSeconds: z
     .number()
-    .int()
     .positive()
     .default(600)
     .describe('Maximum wall-clock time in seconds'),

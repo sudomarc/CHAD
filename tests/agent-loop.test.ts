@@ -9,6 +9,7 @@ import type { Message, ToolCallId, ToolResult } from '../src/domain/contracts.js
 import type { RuntimeEvent } from '../src/domain/events.js';
 import type { ModelResponse, Provider, StreamChunk, ToolSchema } from '../src/gateway/contracts.js';
 import { AgentLoop } from '../src/runtime/loop.js';
+import type { PermissionRequest } from '../src/runtime/loop.js';
 import { ConfiguredPermissionPolicy } from '../src/runtime/permissions/policy.js';
 import { DEFAULT_SANDBOX_POLICY } from '../src/runtime/permissions/sandbox.js';
 import { BaseTool, ToolRegistry } from '../src/runtime/tools/base.js';
@@ -369,6 +370,21 @@ class StalledCompletedProvider implements Provider {
  */
 class SlowToolProvider implements Provider {
   readonly name = 'slow-tool';
+  /**
+   * Resolves when the runtime has received the announced call.
+   *
+   * The test waits for this signal instead of a timer: the cancellation
+   * must arrive while the provider is still sending its answer, and a
+   * timer says nothing about where the runtime is.
+   */
+  readonly announced: Promise<void>;
+  private announce!: () => void;
+
+  constructor() {
+    this.announced = new Promise((resolve) => {
+      this.announce = resolve;
+    });
+  }
 
   capabilitiesFor() {
     return {
@@ -392,6 +408,9 @@ class SlowToolProvider implements Provider {
       type: 'tool_call',
       toolCall: { id: 'call-slow', name: 'echo', arguments: { text: 'should not run' } },
     };
+    // The generator resumes here when the runtime asks for the next
+    // chunk: the announced call has been received by then.
+    this.announce();
     await new Promise((resolve) => setTimeout(resolve, 50));
     yield { type: 'content', text: 'too late' };
   }
@@ -1012,10 +1031,11 @@ describe('AgentLoop tool events', () => {
 
   it('does not run a tool that was announced before the cancellation', async () => {
     const task = new Task('task-cancelled-tool', 'run echo');
+    const provider = new SlowToolProvider();
 
     const loop = new AgentLoop({
       task,
-      provider: new SlowToolProvider(),
+      provider,
       registry: createRegistry(),
       model: 'slow-tool-model',
       policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
@@ -1025,7 +1045,9 @@ describe('AgentLoop tool events', () => {
     });
 
     const running = loop.run();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The cancellation arrives when the runtime has received the
+    // announced call and the provider is still sending its answer.
+    await provider.announced;
     loop.cancel();
 
     const report = await running;
@@ -1319,5 +1341,102 @@ describe('AgentLoop tool events', () => {
       type: 'permission_required',
       payload: { tool: 'echo', decision: 'deny' },
     });
+  });
+
+  it('keeps the secrets out of the events of the tools', async () => {
+    // The model can put a secret in the arguments of a call. The events
+    // are written to the session history and can be read by a client: the
+    // secret must not travel with them.
+    const events: RuntimeEvent[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        {
+          id: 'call-1' as ToolCallId,
+          name: 'echo',
+          arguments: {
+            text: 'hello',
+            password: 'hunter2',
+            api_key: 'sk-abcdefghijklmnopqrstuvwxyz012345',
+            nested: { auth_token: 'the-token' },
+          },
+        },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-secret-arguments', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async () => 'allow',
+      onEvent: {
+        emit: async (event) => {
+          events.push(event);
+        },
+      },
+    });
+
+    await loop.run();
+
+    const permission = events.find((event) => event.type === 'permission_required');
+    const requested = events.find((event) => event.type === 'tool_requested');
+
+    for (const event of [permission, requested]) {
+      if (!event) throw new Error('expected the events of the tool');
+      const serialized = JSON.stringify(event.payload.arguments);
+      expect(serialized).not.toContain('hunter2');
+      expect(serialized).not.toContain('sk-abcdefghijklmnopqrstuvwxyz012345');
+      expect(serialized).not.toContain('the-token');
+      // The arguments that are not secrets are still there.
+      expect(serialized).toContain('hello');
+    }
+  });
+
+  it('gives the tool and the user the real arguments', async () => {
+    // The redaction is for the events: the tool must receive what the
+    // model asked for, and the user must see the command they approve.
+    const seen: unknown[] = [];
+    const requests: PermissionRequest[] = [];
+    const provider = new ScriptedProvider([
+      response('calling echo', [
+        {
+          id: 'call-1' as ToolCallId,
+          name: 'echo',
+          arguments: { text: 'the real value', password: 'hunter2' },
+        },
+      ]),
+      response('done'),
+    ]);
+    const task = new Task('task-real-arguments', 'run echo');
+
+    const loop = new AgentLoop({
+      task,
+      provider,
+      registry: createRegistry(),
+      model: 'scripted-model',
+      policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'ask' }]),
+      sandboxPolicy: DEFAULT_SANDBOX_POLICY,
+      limits,
+      permissionResolver: async (request) => {
+        requests.push(request);
+        return 'allow';
+      },
+      onEvent: {
+        emit: async () => {
+          seen.push(1);
+        },
+      },
+    });
+
+    await loop.run();
+
+    // The permission request that the user answers carries the real
+    // arguments: a redacted command would hide what it does.
+    expect(requests[0]?.arguments).toMatchObject({ text: 'the real value', password: 'hunter2' });
   });
 });

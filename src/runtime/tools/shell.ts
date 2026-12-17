@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { ToolCallId, ToolResult } from '../../domain/contracts.js';
 import type { SandboxPolicy } from '../permissions/sandbox.js';
 import { BaseTool, resolveCanonicalWithin } from './base.js';
+import { killProcessTree } from './process-tree.js';
 
 // ============================================================================
 // Default Sandbox Policy (re-exported from permissions)
@@ -16,6 +17,82 @@ import { DEFAULT_SANDBOX_POLICY as PermissionsDefaultSandboxPolicy } from '../pe
 
 export const DEFAULT_SANDBOX_POLICY: SandboxPolicy = PermissionsDefaultSandboxPolicy;
 export type { SandboxPolicy } from '../permissions/sandbox.js';
+
+// ============================================================================
+// Bounds
+// ============================================================================
+
+/**
+ * The largest output that is kept, for stdout and for stderr.
+ *
+ * A command can print without end — a loop, a build that logs every
+ * file. The output is kept in memory, and it goes to the model: it must
+ * be bounded. The bytes that are not kept are counted, and the cut is
+ * reported.
+ */
+export const MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024;
+
+/**
+ * The time between the request of the stop and the force of it.
+ *
+ * A command that ignores `SIGTERM` is killed after this delay.
+ */
+export const TERMINATION_GRACE_MS = 2000;
+
+/**
+ * The output of a stream, bounded.
+ *
+ * The stream is always drained: a child that fills its pipe waits for
+ * the reader, and a reader that stops reading makes the command hang.
+ */
+class BoundedOutput {
+  private readonly chunks: Buffer[] = [];
+  private kept = 0;
+  private total = 0;
+  private cut = false;
+
+  constructor(private readonly limit: number) {}
+
+  push(chunk: Buffer): void {
+    this.total += chunk.length;
+    if (this.kept >= this.limit) {
+      this.cut = true;
+      return;
+    }
+
+    const room = this.limit - this.kept;
+    if (chunk.length > room) {
+      this.chunks.push(chunk.subarray(0, room));
+      this.kept = this.limit;
+      this.cut = true;
+      return;
+    }
+
+    this.chunks.push(chunk);
+    this.kept += chunk.length;
+  }
+
+  /** The text that is kept. */
+  text(): string {
+    return Buffer.concat(this.chunks).toString('utf-8');
+  }
+
+  /** The number of bytes that the command produced. */
+  get length(): number {
+    return this.total;
+  }
+
+  /** Whether the output was cut. */
+  get truncated(): boolean {
+    return this.cut;
+  }
+
+  /** The note that says the output was cut. */
+  get notice(): string {
+    const lost = this.total - this.kept;
+    return `\n...[output truncated: ${lost} bytes were not kept]`;
+  }
+}
 
 // ============================================================================
 // Shell Tool
@@ -64,6 +141,10 @@ export class ShellTool extends BaseTool {
       throw new Error('Shell command must include an executable.');
     }
 
+    // The command as the user asked for it: the report of the run names
+    // the checks that ran, and the sandbox wrapper is not the check.
+    const requested = args.command.join(' ');
+
     // Build bwrap command if sandbox enabled
     let fullCommand: string;
     let fullArgs: string[];
@@ -77,7 +158,7 @@ export class ShellTool extends BaseTool {
       fullArgs = commandArgs;
     }
 
-    return await this.runCommand(
+    const result = await this.runCommand(
       fullCommand,
       fullArgs,
       cwd,
@@ -85,6 +166,13 @@ export class ShellTool extends BaseTool {
       args.timeoutSeconds,
       context.abortSignal
     );
+
+    // A command that never started did not run: it carries no command,
+    // so the report of the run does not name it as a failed check.
+    const neverStarted =
+      result.error === 'Command cancelled' ||
+      (result.error?.startsWith('Failed to start command:') ?? false);
+    return neverStarted ? result : { ...result, command: requested };
   }
 
   private buildBwrapArgs(cwd: string): string[] {
@@ -170,37 +258,58 @@ export class ShellTool extends BaseTool {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      let stdout = '';
-      let stderr = '';
-      let killed = false;
+      const stdout = new BoundedOutput(MAX_COMMAND_OUTPUT_BYTES);
+      const stderr = new BoundedOutput(MAX_COMMAND_OUTPUT_BYTES);
+
+      let stopped = false;
+      let forceId: NodeJS.Timeout | undefined;
+
+      /**
+       * Stop the command, and the processes it started.
+       *
+       * The children are killed first: a child that is still alive can
+       * start another process, and the tree would grow while it is
+       * being stopped.
+       */
+      const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        killProcessTree(child.pid, 'SIGTERM');
+        // A command that ignores the signal is killed after the delay.
+        forceId = setTimeout(() => {
+          killProcessTree(child.pid, 'SIGKILL');
+        }, TERMINATION_GRACE_MS);
+        forceId.unref?.();
+      };
 
       const timeoutId = setTimeout(() => {
-        killed = true;
-        child.kill('SIGKILL');
+        stop();
       }, timeoutSeconds * 1000);
 
       const abortHandler = () => {
-        if (!killed) {
-          killed = true;
-          child.kill('SIGTERM');
-        }
+        stop();
       };
 
       if (abortSignal) {
         abortSignal.addEventListener('abort', abortHandler);
       }
 
-      child.stdout?.on('data', (data) => {
-        stdout += data.toString();
+      child.stdout?.on('data', (data: Buffer) => {
+        stdout.push(data);
       });
 
-      child.stderr?.on('data', (data) => {
-        stderr += data.toString();
+      child.stderr?.on('data', (data: Buffer) => {
+        stderr.push(data);
       });
+
+      const cleanup = () => {
+        clearTimeout(timeoutId);
+        if (forceId) clearTimeout(forceId);
+        if (abortSignal) abortSignal.removeEventListener('abort', abortHandler);
+      };
 
       child.on('error', (error) => {
-        clearTimeout(timeoutId);
-        if (abortSignal) abortSignal.removeEventListener('abort', abortHandler);
+        cleanup();
         resolve({
           toolCallId: '' as ToolCallId,
           name: this.spec.name,
@@ -209,28 +318,42 @@ export class ShellTool extends BaseTool {
       });
 
       child.on('close', (code) => {
-        clearTimeout(timeoutId);
-        if (abortSignal) abortSignal.removeEventListener('abort', abortHandler);
+        cleanup();
 
-        if (killed && code === null) {
+        const out = stdout.text();
+        const err = stderr.text();
+        const truncated = stdout.truncated || stderr.truncated;
+        const notice = truncated
+          ? `${stdout.truncated ? stdout.notice : ''}${stderr.truncated ? stderr.notice : ''}`
+          : '';
+
+        if (stopped && code === null) {
           resolve({
             toolCallId: '' as ToolCallId,
             name: this.spec.name,
             error: 'Command timed out or was cancelled',
-            output: stdout || stderr,
+            output: `${out}${notice}`,
+            outputLength: stdout.length,
+            truncated,
           });
         } else if (code !== 0) {
           resolve({
             toolCallId: '' as ToolCallId,
             name: this.spec.name,
-            error: `Command exited with code ${code}: ${stderr || stdout}`,
-            output: stdout,
+            error: `Command exited with code ${code}: ${err || out}`,
+            output: out,
+            exitCode: code ?? undefined,
+            outputLength: stdout.length,
+            truncated,
           });
         } else {
           resolve({
             toolCallId: '' as ToolCallId,
             name: this.spec.name,
-            output: stdout,
+            output: `${out}${notice}`,
+            exitCode: code ?? undefined,
+            outputLength: stdout.length,
+            truncated,
           });
         }
       });

@@ -14,7 +14,12 @@ import type {
   ToolCallId,
   ToolResult,
 } from '../domain/contracts.js';
-import { CancellationError, ProviderError, newMessageId } from '../domain/contracts.js';
+import {
+  CancellationError,
+  ProviderError,
+  newMessageId,
+  validateLoopLimits,
+} from '../domain/contracts.js';
 import type {
   EventEmitter,
   EventSink,
@@ -31,9 +36,14 @@ import type {
   ToolSchema,
 } from '../gateway/contracts.js';
 import { parseJsonObjectStrict } from '../gateway/json.js';
+import { DeadlineExceededError, boundOutput, firstExhaustedBudget } from './budgets.js';
+import type { ExhaustedBudget } from './budgets.js';
+
+import { redactValue } from '../security/redaction.js';
 import { resolveInstructions } from './context/discovery.js';
 import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
+import { RunLedger } from './report.js';
 import type { ToolRegistry } from './tools/base.js';
 
 // ============================================================================
@@ -69,6 +79,32 @@ interface PendingToolCall {
  * bounded preview so clients cannot be flooded by a large command result.
  */
 const MAX_EVENT_OUTPUT_CHARS = 4000;
+
+/**
+ * The longest delay a timer of Node accepts, in milliseconds.
+ *
+ * A longer delay overflows the clock of the timer, and it fires at once:
+ * a budget of thirty days would stop the run immediately. The deadline of
+ * a run is armed in intervals of at most this length.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * The arguments of a call, without the secrets.
+ *
+ * The events are written to the session history and can be read by a
+ * client: a secret that the model put in the arguments of a call — a
+ * password, a token, the content of a file that holds a key — must not
+ * travel with the event.
+ *
+ * The tool itself receives the real arguments, and so does the user who
+ * approves the call: a redacted command would hide what it does.
+ */
+function redactArguments(
+  args: Readonly<Record<string, unknown>>
+): Readonly<Record<string, unknown>> {
+  return redactValue(args) as Record<string, unknown>;
+}
 
 export interface AgentLoopOptions {
   readonly task: Task;
@@ -108,6 +144,17 @@ export class AgentLoop implements EventEmitter {
   private requests = 0;
   private toolCalls = 0;
   private actions: ActionPerformed[] = [];
+  /** The timer of the wall clock: it stops the run when it is exhausted. */
+  private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The instant at which the wall clock of the run is exhausted. */
+  private deadlineAt = 0;
+  /** Set when the wall clock of the run is exhausted. */
+  private deadlineReached = false;
+
+  /** What the run did, and what it did not verify. */
+  private readonly ledger: RunLedger;
+  /** The answer of the model, when the run reached one. */
+  private finalAnswer?: string;
 
   constructor(private options: AgentLoopOptions) {
     this.task = options.task;
@@ -116,7 +163,11 @@ export class AgentLoop implements EventEmitter {
     this.model = options.model;
     this.policy = options.policy;
     this.sandboxPolicy = options.sandboxPolicy;
-    this.limits = options.limits;
+    // The budgets are checked where they are given to the runtime: a
+    // limit of zero, a negative limit or an infinite limit is refused
+    // here, and not silently accepted.
+    this.limits = validateLoopLimits(options.limits);
+    this.ledger = new RunLedger(options.workspaceRoot ?? process.cwd());
     this.eventBus = new EventBus();
     this.abortController = new AbortController();
 
@@ -182,7 +233,89 @@ export class AgentLoop implements EventEmitter {
     // the system can step backwards, and a negative duration would be
     // refused by the contract of the events.
     this.startTime = performance.now();
+    this.startDeadline();
 
+    try {
+      return await this.runLoop();
+    } finally {
+      this.stopDeadline();
+    }
+  }
+
+  /**
+   * Start the deadline of the run.
+   *
+   * The wall clock is a maximum, and not a check between two iterations:
+   * a provider that takes ten minutes, or a tool that takes ten
+   * minutes, must not keep the run going past the limit. The timer
+   * aborts the signal of the run, which the provider and the tools
+   * watch.
+   */
+  private startDeadline(): void {
+    this.deadlineReached = false;
+    this.deadlineAt = Date.now() + this.limits.maxWallClockSeconds * 1000;
+    this.armDeadline();
+  }
+
+  /**
+   * Arm the timer of the deadline.
+   *
+   * A timer of Node accepts a delay of at most 2^31-1 milliseconds: a
+   * longer delay overflows, and it fires at once. A budget of thirty
+   * days would therefore stop the run immediately. The deadline is armed
+   * in bounded intervals, and the duration that is left is checked each
+   * time the timer fires.
+   */
+  private armDeadline(): void {
+    // The user who cancelled the run keeps the reason of the
+    // cancellation: the wall clock did not stop the run.
+    if (this.cancelled) return;
+
+    const remaining = this.deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.deadlineReached = true;
+      this.abortController.abort();
+      return;
+    }
+
+    this.deadlineTimer = setTimeout(
+      () => {
+        this.armDeadline();
+      },
+      Math.min(remaining, MAX_TIMER_DELAY_MS)
+    );
+  }
+
+  /** Clear the deadline of the run. */
+  private stopDeadline(): void {
+    if (this.deadlineTimer) {
+      clearTimeout(this.deadlineTimer);
+      this.deadlineTimer = undefined;
+    }
+  }
+
+  /** The message that says why the run was stopped. */
+  private stopMessage(): string {
+    if (this.deadlineReached) {
+      return `Wall-clock limit (${this.limits.maxWallClockSeconds}s) exhausted`;
+    }
+    return 'Cancelled';
+  }
+
+  /**
+   * The error that says why the run was stopped.
+   *
+   * The wall clock of the run and the cancellation of the user are two
+   * different stops: the report names the one that happened.
+   */
+  private stopError(): Error {
+    if (this.deadlineReached) {
+      return new DeadlineExceededError(this.stopMessage());
+    }
+    return new CancellationError('Cancelled');
+  }
+
+  private async runLoop(): Promise<TaskReport> {
     // Initialize task
     this.task.transition('running');
     await this.emitEvent('user_message_accepted', {
@@ -243,7 +376,6 @@ export class AgentLoop implements EventEmitter {
         this.task.transition('failed');
         return this.finish('stopped', limitError);
       }
-
       this.iterations++;
 
       // OBSERVE: Build messages from task history
@@ -266,6 +398,13 @@ export class AgentLoop implements EventEmitter {
       try {
         response = await this.requestModel(messages, capabilities);
       } catch (error) {
+        if (error instanceof DeadlineExceededError) {
+          // The wall clock of the run is exhausted: the provider was
+          // still answering. The run stops, and says why.
+          this.task.transition('failed');
+          return this.finish('stopped', error.message);
+        }
+
         if (error instanceof CancellationError || this.cancelled) {
           // The task was cancelled while the provider was answering: it is
           // not a failure of the provider.
@@ -350,6 +489,7 @@ export class AgentLoop implements EventEmitter {
           content: response.content,
         };
         this.task.messages.push(assistantMessage);
+        this.finalAnswer = response.content;
 
         if (this.cancelled) {
           this.task.transition('cancelled');
@@ -390,32 +530,41 @@ export class AgentLoop implements EventEmitter {
           return this.finish('cancelled', 'Cancelled');
         }
 
-        this.toolCalls++;
-        if (this.toolCalls > this.limits.maxToolCalls) {
+        // The budget is a maximum: the call is refused before it is
+        // counted, so the number of the calls that ran never exceeds the
+        // limit.
+        if (this.toolCalls >= this.limits.maxToolCalls) {
+          // The reason follows the order of the budgets: a run that
+          // reaches several budgets at once reports the one that comes
+          // first, and the order never changes between two runs.
+          const reason = this.exhaustedBudget()?.message ?? 'Tool call limit exhausted';
+
           // Every announced call needs a result, otherwise the provider
           // rejects the history: a tool call without a matching tool result
           // is an invalid request.
-          await this.recordUnansweredCalls(
-            response.toolCalls.slice(callIndex),
-            'Tool call limit exhausted'
-          );
+          await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), reason);
           this.task.transition('failed');
-          return this.finish('stopped', 'Tool call limit exhausted');
+          return this.finish('stopped', reason);
         }
+
+        this.toolCalls++;
 
         await this.emitEvent('tool_requested', {
           tool: toolCall.name,
           toolCallId: toolCall.id,
-          arguments: toolCall.arguments,
+          arguments: redactArguments(toolCall.arguments),
         });
 
         if (toolCall.error) {
           // The call cannot be executed: report the error as its result.
-          this.task.results.push({
+          const refused: ToolResult = {
             toolCallId: toolCall.id,
             name: toolCall.name,
             error: toolCall.error,
-          });
+          };
+          this.task.results.push(refused);
+          // The call was never executed: it did not fail.
+          this.ledger.noteUnanswered(toolCall.name, toolCall.error);
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -436,12 +585,15 @@ export class AgentLoop implements EventEmitter {
 
         const tool = this.registry.get(toolCall.name);
         if (!tool) {
+          const reason = `Unknown tool: ${toolCall.name}`;
           const result: ToolResult = {
             toolCallId: toolCall.id,
             name: toolCall.name,
-            error: `Unknown tool: ${toolCall.name}`,
+            error: reason,
           };
           this.task.results.push(result);
+          // There is no such tool: the call was never executed.
+          this.ledger.noteUnanswered(toolCall.name, result.error ?? 'Unknown tool');
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -449,6 +601,16 @@ export class AgentLoop implements EventEmitter {
             // message tells it that the tool returned nothing.
             content: `The tool failed: ${result.error}`,
             toolCallId: toolCall.id,
+          });
+          // The call is refused: the event says so, like every other
+          // refusal, so that a client does not wait for a tool that will
+          // never run.
+          await this.emitEvent('tool_completed', {
+            tool: toolCall.name,
+            toolCallId: toolCall.id,
+            ok: false,
+            error: reason,
+            durationMs: 0,
           });
           continue;
         }
@@ -468,7 +630,7 @@ export class AgentLoop implements EventEmitter {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
-            arguments: toolCall.arguments,
+            arguments: redactArguments(toolCall.arguments),
             risk: tool.spec.risk,
             decision: 'ask',
           });
@@ -509,6 +671,8 @@ export class AgentLoop implements EventEmitter {
               error: 'Permission denied by user',
             };
             this.task.results.push(denied);
+            // The user refused the call: it never ran.
+            this.ledger.noteUnanswered(toolCall.name, denied.error ?? 'Permission denied by user');
             this.task.messages.push({
               id: newMessageId(),
               role: 'tool',
@@ -532,7 +696,7 @@ export class AgentLoop implements EventEmitter {
           await this.emitEvent('permission_required', {
             tool: toolCall.name,
             toolCallId: toolCall.id,
-            arguments: toolCall.arguments,
+            arguments: redactArguments(toolCall.arguments),
             risk: tool.spec.risk,
             decision: 'deny',
           });
@@ -558,20 +722,56 @@ export class AgentLoop implements EventEmitter {
           toolCallId: toolCall.id,
         };
 
-        const result = await tool.call(toolCall.arguments, context);
+        // The wall clock of the run is a deadline: a tool that never
+        // returns does not keep the run past its limit. The tool
+        // receives the signal of the run, so a tool that watches it
+        // stops on its own.
+        //
+        // The tool is started only after the signal of the run was
+        // checked: a call that crosses the deadline while it waits for
+        // its permission must not run with an already aborted signal.
+        let result: ToolResult;
+        try {
+          result = await this.untilDeadline(() => tool.call(toolCall.arguments, context));
+        } catch (error) {
+          if (error instanceof DeadlineExceededError) {
+            // The call is recorded, so that the history stays valid, and
+            // the run stops: the wall clock is exhausted.
+            await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), error.message);
+            this.task.transition('failed');
+            return this.finish('stopped', error.message);
+          }
+
+          if (error instanceof CancellationError || this.cancelled) {
+            // The user cancelled the run while the tool was running: the
+            // call is recorded, so that the history stays valid, and the
+            // run ends as a cancellation — and not as a failure.
+            await this.recordUnansweredCalls(response.toolCalls.slice(callIndex), 'Cancelled');
+            this.task.transition('cancelled');
+            return this.finish('cancelled', 'Cancelled');
+          }
+
+          throw error;
+        }
+
         const durationMs = Math.round(performance.now() - startTime);
 
-        // Bound output
-        let output = result.output ?? '';
-        if (output.length > this.limits.maxOutputBytes) {
-          output = `${output.slice(0, this.limits.maxOutputBytes)}\n...[output truncated]`;
-        }
+        // The ledger knows what the tool did: the file it changed, the
+        // command it ran, and whether it failed.
+        this.ledger.noteResult(toolCall.name, result, toolCall.arguments);
+
+        // Bound output: the limit counts the bytes, and the text that
+        // marks the truncation is part of the output that is kept.
+        const output = boundOutput(result.output ?? '', this.limits.maxOutputBytes);
 
         const finalResult: ToolResult = {
           toolCallId: toolCall.id,
           name: toolCall.name,
           output: result.error ? undefined : output,
           error: result.error,
+          exitCode: result.exitCode,
+          outputLength: result.outputLength,
+          truncated: result.truncated,
         };
 
         const ok = !result.error;
@@ -591,7 +791,7 @@ export class AgentLoop implements EventEmitter {
             output.length > MAX_EVENT_OUTPUT_CHARS
               ? output.slice(0, MAX_EVENT_OUTPUT_CHARS)
               : output,
-          outputLength: output.length,
+          outputLength: result.outputLength ?? output.length,
           // The change is carried by the event so the interface can show
           // the changed lines. It never reaches the conversation: only the
           // output of the tool is sent to the model.
@@ -771,7 +971,7 @@ export class AgentLoop implements EventEmitter {
   /**
    * Ask the provider for a completed response.
    *
-   * The request is raced against the cancellation signal: a provider that
+   * The request is raced against the signal of the run: a provider that
    * never answers must not keep the task running. The failure of the
    * provider is reported, never swallowed.
    */
@@ -785,7 +985,7 @@ export class AgentLoop implements EventEmitter {
 
     let onAbort: (() => void) | undefined;
     const abortPromise = new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(new CancellationError('Cancelled'));
+      onAbort = () => reject(this.stopError());
       if (this.abortController.signal.aborted) {
         onAbort();
         return;
@@ -816,7 +1016,7 @@ export class AgentLoop implements EventEmitter {
   /**
    * Read the next chunk of the provider stream.
    *
-   * The read is raced against the cancellation signal: a provider that sends
+   * The read is raced against the signal of the run: a provider that sends
    * its headers and then stalls must not keep the task running. An error of
    * the provider is reported, never swallowed.
    */
@@ -826,8 +1026,16 @@ export class AgentLoop implements EventEmitter {
     }
 
     let onAbort: (() => void) | undefined;
-    const abortPromise = new Promise<undefined>((resolve) => {
-      onAbort = () => resolve(undefined);
+    const abortPromise = new Promise<undefined>((resolve, reject) => {
+      onAbort = () => {
+        // The wall clock of the run is a deadline: the stream is not
+        // simply abandoned, the run stops and says why.
+        if (this.deadlineReached) {
+          reject(new DeadlineExceededError(this.stopMessage()));
+          return;
+        }
+        resolve(undefined);
+      };
       if (this.abortController.signal.aborted) {
         onAbort();
         return;
@@ -861,23 +1069,96 @@ export class AgentLoop implements EventEmitter {
     }
   }
 
+  /**
+   * Wait for a piece of work, unless the run is stopped.
+   *
+   * The wall clock of the run is a deadline: the work is abandoned when
+   * the deadline is reached, and the run says that the wall clock was
+   * exhausted. The user who cancels the run gets the same treatment,
+   * with the reason of the cancellation.
+   *
+   * The work is given as a factory, and not as a promise: the signal of
+   * the run is checked before the work starts, so that a tool is never
+   * started with an already aborted signal. The race between the work
+   * and the deadline stays the same once the work has started.
+   */
+  private async untilDeadline<T>(work: () => Promise<T>): Promise<T> {
+    if (this.cancelled) {
+      throw new CancellationError('Cancelled');
+    }
+
+    // The signal of the run may already be aborted: the deadline was
+    // reached while the tool waited for its permission. The work must
+    // not start: a tool that starts with an aborted signal does not watch
+    // it, and it can write its file while the run says that it stopped.
+    if (this.abortController.signal.aborted) {
+      throw this.stopError();
+    }
+
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(this.stopError());
+      if (this.abortController.signal.aborted) {
+        onAbort();
+        return;
+      }
+      this.abortController.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    // The work starts here: the signal of the run was checked, and the
+    // listener of the abort is already armed.
+    //
+    // The rejection is handled here, so a tool that fails after the run
+    // was stopped does not become an unhandled rejection.
+    const workPromise = work().then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    );
+
+    try {
+      const outcome = await Promise.race([workPromise, abortPromise]);
+      if ('error' in outcome) {
+        throw outcome.error;
+      }
+      return outcome.value;
+    } finally {
+      if (onAbort) {
+        this.abortController.signal.removeEventListener('abort', onAbort);
+      }
+    }
+  }
+
+  /**
+   * The first budget that the run has exhausted.
+   *
+   * The order is the one of `BUDGET_ORDER`: the wall clock comes first,
+   * because it bounds everything else; then the iterations, then the
+   * requests, then the calls of tool. A run that reaches several budgets
+   * at once reports the one that comes first in this order.
+   */
   private checkLimits(): string | null {
     if (this.cancelled) return 'cancelled';
 
-    const elapsed = (performance.now() - this.startTime) / 1000;
-    if (elapsed >= this.limits.maxWallClockSeconds) {
-      return `Wall-clock limit (${this.limits.maxWallClockSeconds}s) exhausted`;
-    }
-    if (this.iterations >= this.limits.maxIterations) {
-      return `Iteration limit (${this.limits.maxIterations}) exhausted`;
-    }
-    if (this.requests >= this.limits.maxRequests) {
-      return `Model request limit (${this.limits.maxRequests}) exhausted`;
-    }
-    if (this.toolCalls >= this.limits.maxToolCalls) {
-      return `Tool call limit (${this.limits.maxToolCalls}) exhausted`;
-    }
-    return null;
+    return this.exhaustedBudget()?.message ?? null;
+  }
+
+  /**
+   * The first budget that the run has exhausted.
+   *
+   * The usage of the run is read here, so that every place that reports
+   * an exhausted budget names the same one: the order of the budgets
+   * does not depend on where the run noticed.
+   */
+  private exhaustedBudget(): ExhaustedBudget | null {
+    return firstExhaustedBudget(
+      {
+        wallClockSeconds: (performance.now() - this.startTime) / 1000,
+        iterations: this.iterations,
+        requests: this.requests,
+        toolCalls: this.toolCalls,
+      },
+      this.limits
+    );
   }
 
   /**
@@ -955,11 +1236,14 @@ export class AgentLoop implements EventEmitter {
    */
   private async recordUnansweredCalls(calls: readonly ToolCall[], reason: string): Promise<void> {
     for (const call of calls) {
-      this.task.results.push({
+      const refused: ToolResult = {
         toolCallId: call.id,
         name: call.name,
         error: reason,
-      });
+      };
+      this.task.results.push(refused);
+      // The call was announced and did not run: the report says so.
+      this.ledger.noteUnanswered(call.name, reason);
       this.task.messages.push({
         id: newMessageId(),
         role: 'tool',
@@ -1007,8 +1291,16 @@ export class AgentLoop implements EventEmitter {
     return report;
   }
 
+  /**
+   * Build the report of the run.
+   *
+   * The report says what happened, and nothing else: the files that the
+   * tools changed, the checks that ran, and the things that were not
+   * verified. A field is empty when nothing fills it.
+   */
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {
     const elapsed = (performance.now() - this.startTime) / 1000;
+    const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
     return {
       taskId: this.task.id,
       status: this.task.status,
@@ -1018,9 +1310,9 @@ export class AgentLoop implements EventEmitter {
       toolCalls: this.toolCalls,
       wallClockSeconds: elapsed,
       actions: this.actions,
-      filesChanged: [],
-      checksRun: [],
-      unverified: ['file-change and check instrumentation pending'],
+      filesChanged: this.ledger.filesChanged(workspaceRoot),
+      checksRun: this.ledger.checksRun(),
+      unverified: this.ledger.unverified(workspaceRoot, this.finalAnswer),
       results: this.task.results,
       error,
     };

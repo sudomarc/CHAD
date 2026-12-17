@@ -223,6 +223,47 @@ export const DEFAULT_LOOP_LIMITS: LoopLimits = {
   maxOutputBytes: 1_000_000,
 };
 
+/**
+ * Check that the limits of a run are usable.
+ *
+ * The limits are checked where they are given to the runtime, so that
+ * every entry point is covered: a limit that comes from a configuration
+ * file is checked, and so is a limit that a caller builds by hand. A
+ * limit must be positive and finite; the counts must be whole numbers.
+ */
+export function validateLoopLimits(limits: LoopLimits): LoopLimits {
+  const counts: ReadonlyArray<keyof LoopLimits> = [
+    'maxIterations',
+    'maxRequests',
+    'maxToolCalls',
+    'maxOutputBytes',
+  ];
+
+  for (const name of counts) {
+    const value = limits[name];
+    if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+      throw new InvalidLimitError(
+        `Invalid limit '${name}': expected a positive integer, got ${String(value)}`,
+        name,
+        value
+      );
+    }
+  }
+
+  // The wall clock is a duration: a fraction of a second is a limit
+  // like any other.
+  const wallClock = limits.maxWallClockSeconds;
+  if (!Number.isFinite(wallClock) || wallClock <= 0) {
+    throw new InvalidLimitError(
+      `Invalid limit 'maxWallClockSeconds': expected a positive number of seconds, got ${String(wallClock)}`,
+      'maxWallClockSeconds',
+      wallClock
+    );
+  }
+
+  return limits;
+}
+
 export type LoopOutcome =
   | 'completed'
   | 'failed'
@@ -308,6 +349,27 @@ export class ConfigError extends ChadError {
   }
 
   override readonly name = 'ConfigError';
+}
+
+/**
+ * A limit that is not a budget.
+ *
+ * A limit of zero, a negative limit or an infinite limit does not bound
+ * anything: it lets the run do whatever it wants, or stops it at once.
+ * Both are mistakes, and a mistake in a budget must be reported, not
+ * silently accepted.
+ */
+export class InvalidLimitError extends ChadError {
+  constructor(
+    message: string,
+    public readonly limit: string,
+    public readonly value: unknown
+  ) {
+    super(message, 'INVALID_LIMIT');
+    this.name = 'InvalidLimitError';
+  }
+
+  override readonly name = 'InvalidLimitError';
 }
 
 /**

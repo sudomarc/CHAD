@@ -1,18 +1,44 @@
 /**
  * Core domain contracts for CHAD TypeScript runtime.
- * Pure TypeScript types with no external dependencies.
+ *
+ * The schemas of the contracts are the source of the types: they live in
+ * `schemas.ts`, and the types are derived from them. This module holds the
+ * behaviour that surrounds the contracts — the task, the errors — and
+ * re-exports the types, so that the rest of the application imports them
+ * from one place.
  */
+
+import type {
+  Message,
+  MessageId,
+  ModelName,
+  ProviderName,
+  SessionId,
+  TaskId,
+  TaskStatus,
+  ToolCallId,
+  ToolResult,
+} from './schemas.js';
+
+export type {
+  ActionPerformed,
+  Message,
+  MessageId,
+  ModelName,
+  ProviderName,
+  SessionId,
+  TaskId,
+  TaskReport,
+  TaskStatus,
+  ToolCall,
+  ToolCallId,
+  ToolDiff,
+  ToolResult,
+} from './schemas.js';
 
 // ============================================================================
 // Type Aliases (can be branded later)
 // ============================================================================
-
-export type TaskId = string;
-export type SessionId = string;
-export type ToolCallId = string;
-export type MessageId = string;
-export type ProviderName = string;
-export type ModelName = string;
 
 export function taskId(id: string): TaskId {
   return id;
@@ -60,89 +86,11 @@ export function isErr<T, E>(result: Result<T, E>): result is { ok: false; error:
 // Core Message Types
 // ============================================================================
 
-export type Role = 'user' | 'assistant' | 'system' | 'tool';
-
-export interface Message {
-  readonly id: MessageId;
-  readonly role: Role;
-  readonly content: string;
-  readonly toolCalls?: readonly ToolCall[];
-  readonly toolCallId?: ToolCallId;
-}
-
-export interface ToolCall {
-  readonly id: ToolCallId;
-  readonly name: string;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  /**
-   * Set when the call cannot be executed, for example when the streamed
-   * arguments are not valid JSON. The runtime reports the error as the
-   * result of the call instead of running the tool.
-   */
-  readonly error?: string;
-}
-
-/**
- * The change a tool made to a file.
- *
- * The content before and after the change is carried by the result of the
- * tool, not by the text of the result: the conversation that is sent to the
- * model keeps the summary of the tool, and the interface can show the
- * changed lines without sending them twice.
- */
-export interface ToolDiff {
-  /** Path of the file, as the tool received it. */
-  readonly path: string;
-  /** Content of the file before the change; empty when the file was created. */
-  readonly before: string;
-  /** Content of the file after the change. */
-  readonly after: string;
-  /** True when a side of the change was cut because it was too large. */
-  readonly truncated?: boolean;
-  /**
-   * True when the content before the change could not be read.
-   *
-   * A file that cannot be read can still be written: the change then says
-   * that the previous content is unknown, instead of showing an empty file
-   * that was never there.
-   */
-  readonly beforeUnavailable?: boolean;
-}
-
-export interface ToolResult {
-  readonly toolCallId: ToolCallId;
-  readonly name: string;
-  readonly output?: string;
-  readonly error?: string;
-  /** The change the tool made to a file, when it made one. */
-  readonly diff?: ToolDiff;
-  /** The exit code of the process, when the tool ran one. */
-  readonly exitCode?: number;
-  /** The number of bytes of the output, before the bound of the tool. */
-  readonly outputLength?: number;
-  /** Whether the tool cut the output, and said so. */
-  readonly truncated?: boolean;
-  /**
-   * The command that the tool ran, when it ran one.
-   *
-   * The report of a run names the checks that ran: the tool says what it
-   * ran, and the runtime does not have to know the shape of the
-   * arguments of every tool.
-   */
-  readonly command?: string;
-}
+export type { Role } from './schemas.js';
 
 // ============================================================================
 // Task Status
 // ============================================================================
-
-export type TaskStatus =
-  | 'pending'
-  | 'running'
-  | 'waiting_for_permission'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
 
 const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled'];
 
@@ -270,29 +218,6 @@ export type LoopOutcome =
   | 'cancelled'
   | 'waiting_for_permission'
   | 'stopped';
-
-export interface ActionPerformed {
-  readonly kind: 'model_request' | 'tool_call' | 'notice';
-  readonly target: string;
-  readonly ok: boolean;
-  readonly detail: string;
-}
-
-export interface TaskReport {
-  readonly taskId: TaskId;
-  readonly status: TaskStatus;
-  readonly outcome: LoopOutcome;
-  readonly iterations: number;
-  readonly requests: number;
-  readonly toolCalls: number;
-  readonly wallClockSeconds: number;
-  readonly actions: readonly ActionPerformed[];
-  readonly filesChanged: readonly string[];
-  readonly checksRun: readonly string[];
-  readonly unverified: readonly string[];
-  readonly results: readonly ToolResult[];
-  readonly error?: string;
-}
 
 // ============================================================================
 // Configuration

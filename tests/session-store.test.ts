@@ -11,6 +11,7 @@ import type { SessionId, ToolCallId } from '../src/domain/contracts.js';
 import type { RuntimeEvent } from '../src/domain/events.js';
 import { openSqliteDatabase } from '../src/runtime/sessions/sqlite.js';
 import { SessionStore } from '../src/runtime/sessions/store.js';
+import { CorruptedRecordError } from '../src/runtime/sessions/store.js';
 
 let workspace: string;
 let store: SessionStore;
@@ -106,13 +107,13 @@ describe('SessionStore tasks', () => {
     ]);
     expect(restored?.messages[3]?.toolCallId).toBe('call-1');
     expect(restored?.results).toEqual([
-      { toolCallId: 'call-1', name: 'read', output: 'file contents', id: expect.any(String) },
+      { toolCallId: 'call-1', name: 'read', output: 'file contents' },
     ]);
 
     expect(store.getLatestTask(sessionId)?.id).toBe(task.id);
   });
 
-  it('ignores a damaged tool call column instead of failing to load', () => {
+  it('reports a damaged tool call column instead of loading it as empty', () => {
     const sessionId = store.createSession();
     const task = new Task('task-3', 'broken history');
     store.saveTask(task, sessionId);
@@ -126,8 +127,9 @@ describe('SessionStore tasks', () => {
     ).db;
     db.prepare('UPDATE messages SET tool_calls = ? WHERE task_id = ?').run('{oops', task.id);
 
-    const restored = store.getTask(task.id);
-    expect(restored?.messages[0]?.toolCalls).toEqual([]);
+    // The record is corrupted: it is reported when it is read, and it does
+    // not reach the runtime as a history without its calls.
+    expect(() => store.getTask(task.id)).toThrow(CorruptedRecordError);
   });
 
   it('marks a task as resumed', () => {
@@ -310,7 +312,8 @@ describe('SessionStore redaction', () => {
       type: 'tool_completed',
       timestamp: new Date('2026-01-01T00:00:00.000Z'),
       payload: {
-        name: 'write',
+        tool: 'write',
+        toolCallId: 'call-1',
         ok: true,
         durationMs: 1,
         diff: { path: 'a.txt', before: 'the secret of the file', after: 'the secret too' },

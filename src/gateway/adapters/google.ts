@@ -2,6 +2,7 @@
  * Google Gemini generateContent API adapter.
  */
 
+import { z } from 'zod';
 import type { Message } from '../../domain/contracts.js';
 import { redact } from '../../security/redaction.js';
 import type {
@@ -19,8 +20,61 @@ import {
   providerStreamError,
 } from '../errors.js';
 import { googleStopReason } from '../stop-reason.js';
+import {
+  describeIssues,
+  invalidResponse,
+  parseModelResponse,
+  parseProviderBody,
+  parseStreamChunk,
+} from '../validate.js';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+
+/**
+ * The shape of the answer of the Gemini generateContent API.
+ *
+ * The shape belongs to the provider, and not to the domain: it is parsed
+ * before the answer becomes the contract of the domain.
+ *
+ * An answer carries candidates or a usage: a body that carries neither
+ * is not an answer, and it is refused.
+ */
+const GoogleResponseSchema = z
+  .object({
+    candidates: z
+      .array(
+        z.object({
+          content: z
+            .object({
+              parts: z
+                .array(
+                  z.object({
+                    text: z.string().optional(),
+                    functionCall: z
+                      .object({
+                        name: z.string(),
+                        args: z.record(z.string(), z.unknown()).optional(),
+                      })
+                      .optional(),
+                  })
+                )
+                .optional(),
+            })
+            .optional(),
+          finishReason: z.string().nullable().optional(),
+        })
+      )
+      .optional(),
+    usageMetadata: z
+      .object({
+        promptTokenCount: z.number().optional(),
+        candidatesTokenCount: z.number().optional(),
+      })
+      .optional(),
+  })
+  .refine((answer) => answer.candidates !== undefined || answer.usageMetadata !== undefined, {
+    message: 'the answer carries neither a candidate nor a usage',
+  });
 
 export class GoogleProvider implements Provider {
   readonly name = 'google' as const;
@@ -107,45 +161,49 @@ export class GoogleProvider implements Provider {
     const stream = await this.postStream(`/models/${model}:streamGenerateContent`, body);
 
     try {
-      for await (const chunk of stream) {
+      for await (const raw of stream) {
+        // The fragment is checked with the shape of the provider before it
+        // is read field by field: a fragment of another shape is refused.
+        const chunk = parseProviderBody(this.name, GoogleResponseSchema, raw);
         const candidate = chunk.candidates?.[0];
-        if (!candidate) continue;
 
-        if (candidate.content?.parts) {
+        if (candidate?.content?.parts) {
           for (const part of candidate.content.parts) {
             if (part.text) {
-              yield { type: 'content', text: part.text };
+              yield parseStreamChunk(this.name, { type: 'content', text: part.text });
             } else if (part.functionCall) {
-              yield {
+              yield parseStreamChunk(this.name, {
                 type: 'tool_call',
                 toolCall: {
                   id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
                   name: part.functionCall.name,
                   arguments: part.functionCall.args ?? {},
                 },
-              };
+              });
             }
           }
         }
 
-        if (candidate.finishReason) {
+        if (candidate?.finishReason) {
           // The reason why the stream ends is part of the answer: a
           // stream that was cut by the limit of the tokens is not a
           // finished answer.
-          yield {
+          yield parseStreamChunk(this.name, {
             type: 'stop_reason',
             stopReason: googleStopReason(candidate.finishReason),
-          };
+          });
+        }
 
-          if (chunk.usageMetadata) {
-            yield {
-              type: 'usage',
-              usage: {
-                inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
-                outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-              },
-            };
-          }
+        // The usage can come with the last fragment, and it can come
+        // alone: a fragment that carries no candidate carries the usage.
+        if (chunk.usageMetadata) {
+          yield parseStreamChunk(this.name, {
+            type: 'usage',
+            usage: {
+              inputTokens: chunk.usageMetadata.promptTokenCount ?? 0,
+              outputTokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
+            },
+          });
         }
       }
     } catch (error) {
@@ -332,42 +390,48 @@ export class GoogleProvider implements Provider {
     }
   }
 
-  private parseResponse(response: any, model: string): ModelResponse {
-    const candidate = response.candidates?.[0];
+  private parseResponse(response: unknown, model: string): ModelResponse {
+    // The shape of the answer belongs to the provider: it is parsed
+    // before it becomes the contract of the domain. An answer that does
+    // not match the shape is refused.
+    const body = GoogleResponseSchema.safeParse(response);
+    if (!body.success) {
+      throw invalidResponse(this.name, describeIssues(body.error));
+    }
+
+    const candidate = body.data.candidates?.[0];
     if (!candidate) {
-      return { content: '', toolCalls: [], stopReason: 'error', model: model as any };
+      throw invalidResponse(this.name, 'the answer holds no candidate');
     }
 
     let content = '';
     const toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
 
-    if (candidate.content?.parts) {
-      for (const part of candidate.content.parts) {
-        if (part.text) {
-          content += part.text;
-        } else if (part.functionCall) {
-          toolCalls.push({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            name: part.functionCall.name,
-            arguments: part.functionCall.args ?? {},
-          });
-        }
+    for (const part of candidate.content?.parts ?? []) {
+      if (part.text) {
+        content += part.text;
+      } else if (part.functionCall) {
+        toolCalls.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          name: part.functionCall.name,
+          arguments: part.functionCall.args ?? {},
+        });
       }
     }
 
     const stopReason = googleStopReason(candidate.finishReason ?? '');
 
-    return {
+    return parseModelResponse(this.name, {
       content,
       toolCalls,
-      usage: response.usageMetadata
+      usage: body.data.usageMetadata
         ? {
-            inputTokens: response.usageMetadata.promptTokenCount ?? 0,
-            outputTokens: response.usageMetadata.candidatesTokenCount ?? 0,
+            inputTokens: body.data.usageMetadata.promptTokenCount ?? 0,
+            outputTokens: body.data.usageMetadata.candidatesTokenCount ?? 0,
           }
         : undefined,
       stopReason,
-      model: model as any,
-    };
+      model,
+    });
   }
 }

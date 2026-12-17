@@ -27,7 +27,7 @@ import type {
   RuntimeEventMap,
   RuntimeEventType,
 } from '../domain/events.js';
-import { EventBus } from '../domain/events.js';
+import { EventBus, createRuntimeEvent } from '../domain/events.js';
 import type {
   ModelResponse,
   Provider,
@@ -229,7 +229,10 @@ export class AgentLoop implements EventEmitter {
       return this.finish('failed', 'Task is already terminal');
     }
 
-    this.startTime = Date.now();
+    // The elapsed time is measured with a monotonic clock: the clock of
+    // the system can step backwards, and a negative duration would be
+    // refused by the contract of the events.
+    this.startTime = performance.now();
     this.startDeadline();
 
     try {
@@ -707,7 +710,11 @@ export class AgentLoop implements EventEmitter {
         }
 
         // Execute tool
-        const startTime = Date.now();
+        // The duration is measured with a monotonic clock, and rounded to
+        // a whole millisecond: the clock of the system can step
+        // backwards, and a negative duration would be refused by the
+        // contract of the events.
+        const startTime = performance.now();
         const context = {
           workspaceRoot: this.options.workspaceRoot ?? process.cwd(),
           sessionId: this.task.id,
@@ -747,7 +754,7 @@ export class AgentLoop implements EventEmitter {
           throw error;
         }
 
-        const durationMs = Date.now() - startTime;
+        const durationMs = Math.round(performance.now() - startTime);
 
         // The ledger knows what the tool did: the file it changed, the
         // command it ran, and whether it failed.
@@ -1145,7 +1152,7 @@ export class AgentLoop implements EventEmitter {
   private exhaustedBudget(): ExhaustedBudget | null {
     return firstExhaustedBudget(
       {
-        wallClockSeconds: (Date.now() - this.startTime) / 1000,
+        wallClockSeconds: (performance.now() - this.startTime) / 1000,
         iterations: this.iterations,
         requests: this.requests,
         toolCalls: this.toolCalls,
@@ -1292,9 +1299,8 @@ export class AgentLoop implements EventEmitter {
    * verified. A field is empty when nothing fills it.
    */
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {
-    const elapsed = (Date.now() - this.startTime) / 1000;
+    const elapsed = (performance.now() - this.startTime) / 1000;
     const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
-
     return {
       taskId: this.task.id,
       status: this.task.status,
@@ -1316,11 +1322,10 @@ export class AgentLoop implements EventEmitter {
     type: T,
     payload: RuntimeEventMap[T]
   ): Promise<void> {
-    await this.emit({
-      type,
-      timestamp: new Date(),
-      payload,
-    } as RuntimeEvent);
+    // The payload is checked against the schema of the event: an event
+    // of the wrong shape is refused here, and not in the client that
+    // receives it.
+    await this.emit(createRuntimeEvent(type, payload));
   }
 }
 

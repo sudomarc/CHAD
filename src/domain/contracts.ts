@@ -116,6 +116,20 @@ export interface ToolResult {
   readonly error?: string;
   /** The change the tool made to a file, when it made one. */
   readonly diff?: ToolDiff;
+  /** The exit code of the process, when the tool ran one. */
+  readonly exitCode?: number;
+  /** The number of bytes of the output, before the bound of the tool. */
+  readonly outputLength?: number;
+  /** Whether the tool cut the output, and said so. */
+  readonly truncated?: boolean;
+  /**
+   * The command that the tool ran, when it ran one.
+   *
+   * The report of a run names the checks that ran: the tool says what it
+   * ran, and the runtime does not have to know the shape of the
+   * arguments of every tool.
+   */
+  readonly command?: string;
 }
 
 // ============================================================================

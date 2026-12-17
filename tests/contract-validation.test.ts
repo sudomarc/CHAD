@@ -142,6 +142,32 @@ describe('the schemas of the contracts', () => {
     expect(parsed.success).toBe(false);
   });
 
+  it('keeps what a command reported, and refuses an impossible size', () => {
+    const parsed = ToolResultSchema.safeParse({
+      toolCallId: 'call-1',
+      name: 'shell',
+      output: 'ok',
+      command: 'bun test',
+      exitCode: 0,
+      outputLength: 2,
+      truncated: false,
+    });
+
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.exitCode).toBe(0);
+      expect(parsed.data.outputLength).toBe(2);
+    }
+
+    const impossible = ToolResultSchema.safeParse({
+      toolCallId: 'call-1',
+      name: 'shell',
+      outputLength: -1,
+    });
+
+    expect(impossible.success).toBe(false);
+  });
+
   it('refuses a usage with a negative number of tokens', () => {
     const parsed = UsageSchema.safeParse({
       inputTokens: 12,

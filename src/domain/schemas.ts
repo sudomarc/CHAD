@@ -116,6 +116,12 @@ export const ToolResultSchema = z
     diff: ToolDiffSchema.optional(),
     /** The command that the tool ran, when it ran one. */
     command: z.string().optional(),
+    /** The exit code of the process, when the tool ran one. */
+    exitCode: z.number().int().optional(),
+    /** The number of bytes of the output, before the bound of the tool. */
+    outputLength: z.number().int().nonnegative().optional(),
+    /** Whether the tool cut the output, and said so. */
+    truncated: z.boolean().optional(),
   })
   .readonly();
 export type ToolResult = z.infer<typeof ToolResultSchema>;

@@ -35,6 +35,7 @@ import { redactValue } from '../security/redaction.js';
 import { resolveInstructions } from './context/discovery.js';
 import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
+import { RunLedger } from './report.js';
 import type { ToolRegistry } from './tools/base.js';
 
 // ============================================================================
@@ -126,6 +127,10 @@ export class AgentLoop implements EventEmitter {
   private requests = 0;
   private toolCalls = 0;
   private actions: ActionPerformed[] = [];
+  /** What the run did, and what it did not verify. */
+  private readonly ledger: RunLedger;
+  /** The answer of the model, when the run reached one. */
+  private finalAnswer?: string;
 
   constructor(private options: AgentLoopOptions) {
     this.task = options.task;
@@ -135,6 +140,7 @@ export class AgentLoop implements EventEmitter {
     this.policy = options.policy;
     this.sandboxPolicy = options.sandboxPolicy;
     this.limits = options.limits;
+    this.ledger = new RunLedger(options.workspaceRoot ?? process.cwd());
     this.eventBus = new EventBus();
     this.abortController = new AbortController();
 
@@ -365,6 +371,7 @@ export class AgentLoop implements EventEmitter {
           content: response.content,
         };
         this.task.messages.push(assistantMessage);
+        this.finalAnswer = response.content;
 
         if (this.cancelled) {
           this.task.transition('cancelled');
@@ -426,11 +433,14 @@ export class AgentLoop implements EventEmitter {
 
         if (toolCall.error) {
           // The call cannot be executed: report the error as its result.
-          this.task.results.push({
+          const refused: ToolResult = {
             toolCallId: toolCall.id,
             name: toolCall.name,
             error: toolCall.error,
-          });
+          };
+          this.task.results.push(refused);
+          // The call was never executed: it did not fail.
+          this.ledger.noteUnanswered(toolCall.name, toolCall.error);
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -458,6 +468,8 @@ export class AgentLoop implements EventEmitter {
             error: reason,
           };
           this.task.results.push(result);
+          // There is no such tool: the call was never executed.
+          this.ledger.noteUnanswered(toolCall.name, result.error ?? 'Unknown tool');
           this.task.messages.push({
             id: newMessageId(),
             role: 'tool',
@@ -535,6 +547,8 @@ export class AgentLoop implements EventEmitter {
               error: 'Permission denied by user',
             };
             this.task.results.push(denied);
+            // The user refused the call: it never ran.
+            this.ledger.noteUnanswered(toolCall.name, denied.error ?? 'Permission denied by user');
             this.task.messages.push({
               id: newMessageId(),
               role: 'tool',
@@ -582,6 +596,10 @@ export class AgentLoop implements EventEmitter {
 
         const result = await tool.call(toolCall.arguments, context);
         const durationMs = Date.now() - startTime;
+
+        // The ledger knows what the tool did: the file it changed, the
+        // command it ran, and whether it failed.
+        this.ledger.noteResult(toolCall.name, result, toolCall.arguments);
 
         // Bound output
         let output = result.output ?? '';
@@ -980,11 +998,14 @@ export class AgentLoop implements EventEmitter {
    */
   private async recordUnansweredCalls(calls: readonly ToolCall[], reason: string): Promise<void> {
     for (const call of calls) {
-      this.task.results.push({
+      const refused: ToolResult = {
         toolCallId: call.id,
         name: call.name,
         error: reason,
-      });
+      };
+      this.task.results.push(refused);
+      // The call was announced and did not run: the report says so.
+      this.ledger.noteUnanswered(call.name, reason);
       this.task.messages.push({
         id: newMessageId(),
         role: 'tool',
@@ -1032,8 +1053,17 @@ export class AgentLoop implements EventEmitter {
     return report;
   }
 
+  /**
+   * Build the report of the run.
+   *
+   * The report says what happened, and nothing else: the files that the
+   * tools changed, the checks that ran, and the things that were not
+   * verified. A field is empty when nothing fills it.
+   */
   private createReport(outcome: LoopOutcome, error?: string): TaskReport {
     const elapsed = (Date.now() - this.startTime) / 1000;
+    const workspaceRoot = this.options.workspaceRoot ?? process.cwd();
+
     return {
       taskId: this.task.id,
       status: this.task.status,
@@ -1043,9 +1073,9 @@ export class AgentLoop implements EventEmitter {
       toolCalls: this.toolCalls,
       wallClockSeconds: elapsed,
       actions: this.actions,
-      filesChanged: [],
-      checksRun: [],
-      unverified: ['file-change and check instrumentation pending'],
+      filesChanged: this.ledger.filesChanged(workspaceRoot),
+      checksRun: this.ledger.checksRun(),
+      unverified: this.ledger.unverified(workspaceRoot, this.finalAnswer),
       results: this.task.results,
       error,
     };

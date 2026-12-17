@@ -370,6 +370,21 @@ class StalledCompletedProvider implements Provider {
  */
 class SlowToolProvider implements Provider {
   readonly name = 'slow-tool';
+  /**
+   * Resolves when the runtime has received the announced call.
+   *
+   * The test waits for this signal instead of a timer: the cancellation
+   * must arrive while the provider is still sending its answer, and a
+   * timer says nothing about where the runtime is.
+   */
+  readonly announced: Promise<void>;
+  private announce!: () => void;
+
+  constructor() {
+    this.announced = new Promise((resolve) => {
+      this.announce = resolve;
+    });
+  }
 
   capabilitiesFor() {
     return {
@@ -393,6 +408,9 @@ class SlowToolProvider implements Provider {
       type: 'tool_call',
       toolCall: { id: 'call-slow', name: 'echo', arguments: { text: 'should not run' } },
     };
+    // The generator resumes here when the runtime asks for the next
+    // chunk: the announced call has been received by then.
+    this.announce();
     await new Promise((resolve) => setTimeout(resolve, 50));
     yield { type: 'content', text: 'too late' };
   }
@@ -1013,10 +1031,11 @@ describe('AgentLoop tool events', () => {
 
   it('does not run a tool that was announced before the cancellation', async () => {
     const task = new Task('task-cancelled-tool', 'run echo');
+    const provider = new SlowToolProvider();
 
     const loop = new AgentLoop({
       task,
-      provider: new SlowToolProvider(),
+      provider,
       registry: createRegistry(),
       model: 'slow-tool-model',
       policy: new ConfiguredPermissionPolicy([{ tool: 'echo', decision: 'allow' }]),
@@ -1026,7 +1045,9 @@ describe('AgentLoop tool events', () => {
     });
 
     const running = loop.run();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The cancellation arrives when the runtime has received the
+    // announced call and the provider is still sending its answer.
+    await provider.announced;
     loop.cancel();
 
     const report = await running;

@@ -141,6 +141,10 @@ export class ShellTool extends BaseTool {
       throw new Error('Shell command must include an executable.');
     }
 
+    // The command as the user asked for it: the report of the run names
+    // the checks that ran, and the sandbox wrapper is not the check.
+    const requested = args.command.join(' ');
+
     // Build bwrap command if sandbox enabled
     let fullCommand: string;
     let fullArgs: string[];
@@ -154,7 +158,7 @@ export class ShellTool extends BaseTool {
       fullArgs = commandArgs;
     }
 
-    return await this.runCommand(
+    const result = await this.runCommand(
       fullCommand,
       fullArgs,
       cwd,
@@ -162,6 +166,13 @@ export class ShellTool extends BaseTool {
       args.timeoutSeconds,
       context.abortSignal
     );
+
+    // A command that never started did not run: it carries no command,
+    // so the report of the run does not name it as a failed check.
+    const neverStarted =
+      result.error === 'Command cancelled' ||
+      (result.error?.startsWith('Failed to start command:') ?? false);
+    return neverStarted ? result : { ...result, command: requested };
   }
 
   private buildBwrapArgs(cwd: string): string[] {

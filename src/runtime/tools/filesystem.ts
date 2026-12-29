@@ -158,11 +158,115 @@ async function readExistingContent(filePath: string): Promise<FileContent | null
 // Read Tool
 // ============================================================================
 
+/** The lines a read returns when no limit is given. */
+const DEFAULT_READ_LINES = 2000;
+/** The most characters a read returns, whatever the limit is. */
+const MAX_READ_CHARS = 256_000;
+/** The most entries a list or a glob returns. */
+const MAX_LIST_ENTRIES = 1000;
+/** The largest file a search opens. */
+const MAX_SEARCH_FILE_BYTES = 1_000_000;
+
 const ReadSchema = z.object({
   path: z.string().describe('Path to the file, relative to the workspace'),
   offset: z.number().int().nonnegative().optional().describe('Line offset to start reading from'),
-  limit: z.number().int().positive().optional().describe('Maximum number of lines to read'),
+  limit: z
+    .number()
+    .int()
+    .positive()
+    .max(10_000)
+    .optional()
+    .describe('Maximum number of lines to read'),
 });
+
+/**
+ * Read the lines of a file between an offset and a limit, bounded.
+ *
+ * The file is read in chunks and the reading stops when the lines are
+ * collected or the character bound is reached: a file of several
+ * gigabytes, or a single line without end, must not fill the memory of
+ * the process or the context of the model. The cut is reported.
+ */
+async function readBoundedLines(
+  filePath: string,
+  offset: number,
+  limit: number
+): Promise<{ text: string; truncated: boolean }> {
+  const handle = await open(filePath, 'r');
+  try {
+    const decoder = new StringDecoder('utf-8');
+    const buffer = Buffer.alloc(16 * 1024);
+    const selected: string[] = [];
+    let selectedChars = 0;
+    let lineIndex = 0;
+    let partial = '';
+    let truncated = false;
+    let endsWithNewline = false;
+
+    const takeLine = (line: string): boolean => {
+      if (lineIndex < offset) {
+        lineIndex++;
+        return true;
+      }
+      if (selected.length >= limit) {
+        truncated = true;
+        return false;
+      }
+      lineIndex++;
+      if (selectedChars + line.length > MAX_READ_CHARS) {
+        selected.push(cutAtCharacter(line, Math.max(0, MAX_READ_CHARS - selectedChars)));
+        truncated = true;
+        return false;
+      }
+      selected.push(line);
+      selectedChars += line.length + 1;
+      return true;
+    };
+
+    let reading = true;
+    while (reading) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      const chunk = decoder.write(buffer.subarray(0, bytesRead));
+      endsWithNewline = chunk.endsWith('\n');
+      partial += chunk;
+      // A line without end is cut at the bound instead of growing.
+      if (partial.length > MAX_READ_CHARS && !partial.includes('\n')) {
+        reading = takeLine(partial);
+        partial = '';
+        break;
+      }
+      let newline = partial.indexOf('\n');
+      while (newline >= 0) {
+        const line = partial.slice(0, newline);
+        partial = partial.slice(newline + 1);
+        if (!takeLine(line)) {
+          reading = false;
+          break;
+        }
+        newline = partial.indexOf('\n');
+      }
+    }
+    if (reading) {
+      partial += decoder.end();
+      if (partial.length > 0 || selected.length === 0) {
+        takeLine(partial);
+      }
+    }
+
+    // The final newline of the file is part of its content.
+    const text =
+      selected.join('\n') + (endsWithNewline && !truncated && selected.length > 0 ? '\n' : '');
+    return {
+      text: truncated
+        ? `${text}\n...[read truncated: use offset and limit to read the rest]`
+        : text,
+      truncated,
+    };
+  } finally {
+    await handle.close();
+  }
+}
 
 export class ReadTool extends BaseTool {
   constructor() {
@@ -208,13 +312,18 @@ export class ReadTool extends BaseTool {
       };
     }
 
-    const content = await readFile(filePath, 'utf-8');
-    const lines = content.split('\n');
-    const offset = args.offset ?? 0;
-    const limit = args.limit ?? lines.length;
-    const selected = lines.slice(offset, offset + limit).join('\n');
+    const { text, truncated } = await readBoundedLines(
+      filePath,
+      args.offset ?? 0,
+      args.limit ?? DEFAULT_READ_LINES
+    );
 
-    return { toolCallId: '' as ToolCallId, name: this.spec.name, output: selected };
+    return {
+      toolCallId: '' as ToolCallId,
+      name: this.spec.name,
+      output: text,
+      truncated,
+    };
   }
 }
 
@@ -266,7 +375,10 @@ export class WriteTool extends BaseTool {
 
 const EditSchema = z.object({
   path: z.string().describe('Path to the file, relative to the workspace'),
-  oldString: z.string().describe('Text to replace (must match exactly, including whitespace)'),
+  oldString: z
+    .string()
+    .min(1)
+    .describe('Text to replace (must match exactly, including whitespace)'),
   newString: z.string().describe('Replacement text'),
   replaceAll: z.boolean().default(false).describe('Replace all occurrences'),
 });
@@ -307,9 +419,12 @@ export class EditTool extends BaseTool {
       };
     }
 
+    // The replacement is literal: a new string that holds `$$` or `$&`
+    // (a price, a shell variable, a regex) must land in the file as it
+    // was written, not as a substitution pattern of String.replace.
     const newContent = args.replaceAll
       ? content.split(args.oldString).join(args.newString)
-      : content.replace(args.oldString, args.newString);
+      : content.replace(args.oldString, () => args.newString);
 
     await writeFile(filePath, newContent, 'utf-8');
     return {
@@ -326,7 +441,7 @@ export class EditTool extends BaseTool {
 // ============================================================================
 
 const MultiEditItemSchema = z.object({
-  oldString: z.string(),
+  oldString: z.string().min(1),
   newString: z.string(),
   replaceAll: z.boolean().default(false),
 });
@@ -364,11 +479,19 @@ export class MultiEditTool extends BaseTool {
           error: `Edit ${i + 1}: old string not found in ${args.path}`,
         };
       }
-      if (edit.replaceAll) {
-        content = content.split(edit.oldString).join(edit.newString);
-      } else {
-        content = content.replace(edit.oldString, edit.newString);
+      const occurrences = content.split(edit.oldString).length - 1;
+      if (occurrences > 1 && !edit.replaceAll) {
+        return {
+          toolCallId: '' as ToolCallId,
+          name: this.spec.name,
+          error: `Edit ${i + 1}: multiple occurrences found (${occurrences}). Use replaceAll: true or provide more context.`,
+        };
       }
+      // Literal replacement, like the edit tool: `$$` and `$&` in the new
+      // string are text, not substitution patterns.
+      content = edit.replaceAll
+        ? content.split(edit.oldString).join(edit.newString)
+        : content.replace(edit.oldString, () => edit.newString);
     }
 
     await writeFile(filePath, content, 'utf-8');
@@ -419,11 +542,17 @@ export class ListTool extends BaseTool {
     const sorted = entries.sort((a, b) =>
       a.isDirectory() === b.isDirectory() ? 0 : a.isDirectory() ? -1 : 1
     );
-    const lines = sorted.map((e) => e.name + (e.isDirectory() ? '/' : ''));
+    const lines = sorted
+      .slice(0, MAX_LIST_ENTRIES)
+      .map((e) => e.name + (e.isDirectory() ? '/' : ''));
+    if (sorted.length > MAX_LIST_ENTRIES) {
+      lines.push(`...[${sorted.length - MAX_LIST_ENTRIES} more entries were not listed]`);
+    }
     return {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
       output: lines.join('\n') || '(empty)',
+      truncated: sorted.length > MAX_LIST_ENTRIES,
     };
   }
 }
@@ -469,12 +598,18 @@ export class GlobTool extends BaseTool {
       absolute: false,
       nodir: true,
       dot: false,
+      ignore: ['**/node_modules/**'],
     });
     const sorted = matches.sort();
+    const shown = sorted.slice(0, MAX_LIST_ENTRIES);
+    if (sorted.length > MAX_LIST_ENTRIES) {
+      shown.push(`...[${sorted.length - MAX_LIST_ENTRIES} more matches were not listed]`);
+    }
     return {
       toolCallId: '' as ToolCallId,
       name: this.spec.name,
-      output: sorted.join('\n') || '(no matches)',
+      output: shown.join('\n') || '(no matches)',
+      truncated: sorted.length > MAX_LIST_ENTRIES,
     };
   }
 }
@@ -500,7 +635,7 @@ function isSafeGlobPattern(pattern: string): boolean {
 // ============================================================================
 
 const GrepSchema = z.object({
-  pattern: z.string().describe('Regular expression to search for'),
+  pattern: z.string().max(1000).describe('Regular expression to search for'),
   path: z.string().default('.').describe('File or directory to search'),
   include: z.string().optional().describe('Glob pattern for files to include'),
   exclude: z.string().optional().describe('Glob pattern for files to exclude'),
@@ -538,7 +673,7 @@ export class GrepTool extends BaseTool {
           absolute: true,
           nodir: true,
           dot: false,
-          ignore: args.exclude ? [args.exclude] : undefined,
+          ignore: ['**/node_modules/**', ...(args.exclude ? [args.exclude] : [])],
         });
 
     for (const file of files) {
@@ -558,12 +693,15 @@ export class GrepTool extends BaseTool {
       if (isSecretPath(resolved)) continue;
 
       try {
+        // A very large file is not opened: its content would fill the
+        // memory, and a match inside it is rarely the one that is sought.
+        if ((await stat(resolved)).size > MAX_SEARCH_FILE_BYTES) continue;
         const content = await readFile(resolved, 'utf-8');
         const lines = content.split('\n');
         for (const [i, line] of lines.entries()) {
           if (line !== undefined && regex.test(line)) {
             const relPath = file.replace(`${context.workspaceRoot}/`, '');
-            matches.push(`${relPath}:${i + 1}:${line}`);
+            matches.push(`${relPath}:${i + 1}:${line.slice(0, 500)}`);
             if (matches.length >= 200) break;
           }
         }

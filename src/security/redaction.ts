@@ -21,7 +21,7 @@ export const REDACTED = '[REDACTED]';
  * of the field of a tool call can be the same.
  */
 const SECRET_NAME =
-  '(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|password|passwd)';
+  '(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)';
 
 /**
  * The patterns of the values that look like a secret.

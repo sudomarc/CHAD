@@ -56,9 +56,33 @@ const PROTECTED_PATHS = [
   '.pypirc',
   '.netrc',
   '.htpasswd',
+  '.envrc',
+  '.git-credentials',
+  '.pgpass',
+  'credentials',
   'credentials.json',
   'secrets.json',
+  'auth.json',
 ];
+
+/**
+ * Whether a name is a plain remote or branch name.
+ *
+ * The name reaches `git push` as an argument: a name that starts with a
+ * dash is read as an option (`--all`, `--mirror`), and a branch that
+ * holds a colon is a refspec (`:main` deletes the remote branch,
+ * `+HEAD:main` force-pushes). Only a plain name is accepted, so the
+ * push the user approves is the push that runs.
+ */
+function isPlainGitName(name: string): boolean {
+  return (
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(name) &&
+    !name.includes('..') &&
+    !name.includes('//') &&
+    !name.endsWith('/') &&
+    !name.endsWith('.lock')
+  );
+}
 
 /**
  * The pathspecs that exclude the protected files from a patch.
@@ -247,16 +271,36 @@ export class GitCommitTool extends BaseTool {
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
     if (args.addAll) {
+      // Staging everything must not stage the files that hold a secret:
+      // the user approves "add all", not the list of files, and a `.env`
+      // that is not ignored would be committed and pushed. The protected
+      // paths are excluded, like they are from a diff.
       const addResult = await this.shell.call(
-        { command: ['git', 'add', '-A'], cwd: args.path, timeoutSeconds: 10 },
+        {
+          command: ['git', 'add', '-A', '--', ':(top)**', ...EXCLUDE_PATHS],
+          cwd: args.path,
+          timeoutSeconds: 10,
+        },
         context
       );
       if (addResult.error) {
         return { ...addResult, name: this.spec.name, error: `git add failed: ${addResult.error}` };
       }
     } else if (args.files && args.files.length > 0) {
+      // A file that holds a secret is never staged, even when it is named:
+      // committing it would publish it at the next push.
+      const secret = args.files.find((file) => isSecretPath(file));
+      if (secret) {
+        return {
+          toolCallId: '' as ToolCallId,
+          name: this.spec.name,
+          error: `Refusing to stage '${secret}': the file may hold secrets.`,
+        };
+      }
+      // `--` ends the options: a file named `-f` is a path, not a flag
+      // that would force-add an ignored secret.
       const addResult = await this.shell.call(
-        { command: ['git', 'add', ...args.files], cwd: args.path, timeoutSeconds: 10 },
+        { command: ['git', 'add', '--', ...args.files], cwd: args.path, timeoutSeconds: 10 },
         context
       );
       if (addResult.error) {
@@ -303,6 +347,15 @@ export class GitPushTool extends BaseTool {
     args: z.infer<typeof GitPushSchema>,
     context: { workspaceRoot: string; abortSignal: AbortSignal }
   ): Promise<ToolResult> {
+    if (!isPlainGitName(args.remote) || (args.branch && !isPlainGitName(args.branch))) {
+      return {
+        toolCallId: '' as ToolCallId,
+        name: this.spec.name,
+        error:
+          'Refusing to push: the remote and the branch must be plain names, ' +
+          'not options or refspecs.',
+      };
+    }
     const cmd = ['git', 'push'];
     if (args.force) cmd.push('--force');
     if (args.setUpstream) cmd.push('--set-upstream');

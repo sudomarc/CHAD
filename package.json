@@ -42,7 +42,7 @@
   "devDependencies": {
     "@biomejs/biome": "^1.8.3",
     "@types/better-sqlite3": "^7.6.11",
-    "@types/bun": "latest",
+    "@types/bun": "^1.4.5",
     "@types/diff": "^5.2.1",
     "@types/node": "^22.0.0",
     "@types/react": "^18.3.3",

@@ -23,7 +23,10 @@ import { basename } from 'node:path';
 export function isSecretPath(path: string): boolean {
   const name = basename(path).toLowerCase();
 
-  if (name === '.env' || name.startsWith('.env.')) {
+  if (name === '.env' || name.startsWith('.env.') || name.endsWith('.env')) {
+    return true;
+  }
+  if (name === '.envrc' || name === '.git-credentials' || name === '.pgpass') {
     return true;
   }
   if (/\.(pem|key|p12|pfx|jks|keystore)$/.test(name)) {
@@ -33,7 +36,16 @@ export function isSecretPath(path: string): boolean {
     return true;
   }
   if (
-    ['.npmrc', '.pypirc', '.netrc', '.htpasswd', 'credentials.json', 'secrets.json'].includes(name)
+    [
+      '.npmrc',
+      '.pypirc',
+      '.netrc',
+      '.htpasswd',
+      'credentials',
+      'credentials.json',
+      'secrets.json',
+      'auth.json',
+    ].includes(name)
   ) {
     return true;
   }

@@ -102,7 +102,7 @@ Node.js 22 pour l'outillage.
 ```bash
 git clone https://github.com/sudomarc/CHAD.git
 cd CHAD
-bun install
+npm ci                 # installe les versions exactes du lockfile
 bun run build          # produit l'exécutable autonome ./chad
 ```
 

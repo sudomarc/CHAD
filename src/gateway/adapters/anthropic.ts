@@ -432,17 +432,21 @@ export class AnthropicProvider implements Provider {
       clearTimeout(timeoutId);
       throw providerErrorFrom(this.name, error);
     }
-    clearTimeout(timeoutId);
+    // The timeout stays armed while the body is read: a provider that
+    // sends its headers and then stalls must not hang the run.
+    try {
+      if (!response.ok) {
+        const errorText = redact(await response.text(), this.apiKey);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
+      }
 
-    if (!response.ok) {
-      const errorText = redact(await response.text(), this.apiKey);
-      throw providerErrorFromStatus(this.name, response.status, errorText);
+      // The body of the answer is read outside of the failure of the
+      // transport: a body that is not valid JSON is a failure of the
+      // answer, and not a failure of the network.
+      return parseJsonBody(this.name, await this.readBody(response));
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    // The body of the answer is read outside of the failure of the
-    // transport: a body that is not valid JSON is a failure of the answer,
-    // and not a failure of the network.
-    return parseJsonBody(this.name, await this.readBody(response));
   }
 
   /** Read the body of an answer, with the failure of the transport. */
@@ -478,25 +482,40 @@ export class AnthropicProvider implements Provider {
       clearTimeout(timeoutId);
       throw providerErrorFrom(this.name, error);
     }
-    clearTimeout(timeoutId);
-
     if (!response.ok) {
-      const errorText = redact(await response.text(), this.apiKey);
-      throw providerErrorFromStatus(this.name, response.status, errorText);
+      try {
+        const errorText = redact(await response.text(), this.apiKey);
+        throw providerErrorFromStatus(this.name, response.status, errorText);
+      } finally {
+        clearTimeout(timeoutId);
+      }
     }
 
-    return this.parseSSEStream(response.body!);
+    // The stream carries its own idle timeout from here.
+    clearTimeout(timeoutId);
+    return this.parseSSEStream(response.body!, controller);
   }
 
-  private async *parseSSEStream(body: ReadableStream): AsyncIterable<any> {
+  private async *parseSSEStream(
+    body: ReadableStream,
+    controller?: AbortController
+  ): AsyncIterable<any> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    // A stream that stalls is aborted after the timeout without a chunk:
+    // the headers arriving is not the answer arriving.
+    let idleId = setTimeout(() => controller?.abort(), this.timeout);
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        clearTimeout(idleId);
+        idleId = setTimeout(() => controller?.abort(), this.timeout);
+        if (buffer.length > 1_000_000) {
+          throw new Error('The stream of the provider holds a line that is too large');
+        }
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
@@ -515,6 +534,7 @@ export class AnthropicProvider implements Provider {
         }
       }
     } finally {
+      clearTimeout(idleId);
       reader.releaseLock();
     }
   }

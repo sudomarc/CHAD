@@ -39,7 +39,7 @@ import { parseJsonObjectStrict } from '../gateway/json.js';
 import { DeadlineExceededError, boundOutput, firstExhaustedBudget } from './budgets.js';
 import type { ExhaustedBudget } from './budgets.js';
 
-import { redactValue } from '../security/redaction.js';
+import { redactSecrets, redactValue } from '../security/redaction.js';
 import { resolveInstructions } from './context/discovery.js';
 import { contextForSet, estimateTokens } from './context/instructions.js';
 import type { PermissionPolicy, SandboxPolicy } from './permissions/index.js';
@@ -762,13 +762,22 @@ export class AgentLoop implements EventEmitter {
 
         // Bound output: the limit counts the bytes, and the text that
         // marks the truncation is part of the output that is kept.
-        const output = boundOutput(result.output ?? '', this.limits.maxOutputBytes);
+        // The output and the error are redacted before they reach the
+        // model, the events and the history: a command that prints its
+        // environment, or a file that holds a key, must not send the
+        // secret to the provider.
+        const output = redactSecrets(
+          boundOutput(result.output ?? '', this.limits.maxOutputBytes)
+        );
+        const error = result.error
+          ? redactSecrets(boundOutput(result.error, this.limits.maxOutputBytes))
+          : undefined;
 
         const finalResult: ToolResult = {
           toolCallId: toolCall.id,
           name: toolCall.name,
           output: result.error ? undefined : output,
-          error: result.error,
+          error,
           exitCode: result.exitCode,
           outputLength: result.outputLength,
           truncated: result.truncated,
@@ -779,14 +788,14 @@ export class AgentLoop implements EventEmitter {
           kind: 'tool_call',
           target: toolCall.name,
           ok,
-          detail: result.error ?? '',
+          detail: error ?? '',
         });
 
         await this.emitEvent('tool_completed', {
           tool: toolCall.name,
           toolCallId: toolCall.id,
           ok,
-          error: result.error,
+          error,
           output:
             output.length > MAX_EVENT_OUTPUT_CHARS
               ? output.slice(0, MAX_EVENT_OUTPUT_CHARS)
@@ -807,7 +816,7 @@ export class AgentLoop implements EventEmitter {
           // tells it that the tool returned nothing, and not that it
           // failed. The failure is what the next turn is built on.
           content: result.error
-            ? `The tool failed: ${result.error}${output ? `\n${output}` : ''}`
+            ? `The tool failed: ${error}${output ? `\n${output}` : ''}`
             : output,
           toolCallId: toolCall.id,
         });

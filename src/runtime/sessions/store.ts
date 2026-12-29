@@ -2,7 +2,7 @@
  * SQLite session store (compatible with Python version schema).
  */
 
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { z } from 'zod';
 import { ChadError, Task } from '../../domain/contracts.js';
@@ -183,9 +183,18 @@ export class SessionStore {
 
   constructor(dbPath: string) {
     const resolvedPath = resolve(dbPath);
-    mkdirSync(dirname(resolvedPath), { recursive: true });
+    // The history of the conversations is private: the directory is
+    // created for the user only, and the database file is given the
+    // mode 0600 whatever the umask of the process is.
+    mkdirSync(dirname(resolvedPath), { recursive: true, mode: 0o700 });
     this.path = resolvedPath;
     this.db = openSqliteDatabase(resolvedPath);
+    for (const suffix of ['', '-wal', '-shm']) {
+      const file = `${resolvedPath}${suffix}`;
+      if (existsSync(file)) {
+        chmodSync(file, 0o600);
+      }
+    }
     this.db.exec(SCHEMA);
     this.migrate();
   }

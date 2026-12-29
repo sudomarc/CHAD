@@ -90,6 +90,11 @@ def build_package(binary: Path, architecture: str, output_dir: Path, root: Path)
         binary_dir = staging / "usr" / "bin"
         control_dir.mkdir(parents=True)
         binary_dir.mkdir(parents=True)
+        # dpkg-deb refuses a control directory whose mode depends on the
+        # umask of the builder (0770 under umask 0027): the modes of the
+        # package are set explicitly.
+        for directory in (staging, control_dir, staging / "usr", binary_dir):
+            directory.chmod(0o755)
         executable = binary_dir / "chad"
         shutil.copy2(binary, executable)
         executable.chmod(0o755)
@@ -107,6 +112,7 @@ def build_package(binary: Path, architecture: str, output_dir: Path, root: Path)
             " Standalone TypeScript/Node.js CHAD executable.\n"
         )
         (control_dir / "control").write_text(control, encoding="utf-8")
+        (control_dir / "control").chmod(0o644)
 
         subprocess.run(
             ["dpkg-deb", "--build", "--root-owner-group", str(staging), str(output)],

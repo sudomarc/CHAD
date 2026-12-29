@@ -159,7 +159,8 @@ export class ShellTool extends BaseTool {
   constructor(sandboxPolicy: SandboxPolicy = DEFAULT_SANDBOX_POLICY) {
     super({
       name: 'shell',
-      description: 'Execute a command in the sandbox',
+      description:
+        'Execute a command after approval; it runs with the rights of the user unless a sandbox policy is enabled',
       inputSchema: ShellSchema,
       risk: 'execute',
       permission: 'ask',

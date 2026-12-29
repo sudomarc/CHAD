@@ -598,6 +598,7 @@ export class GlobTool extends BaseTool {
       absolute: false,
       nodir: true,
       dot: false,
+      ignore: ['**/node_modules/**'],
     });
     const sorted = matches.sort();
     const shown = sorted.slice(0, MAX_LIST_ENTRIES);
@@ -672,7 +673,7 @@ export class GrepTool extends BaseTool {
           absolute: true,
           nodir: true,
           dot: false,
-          ignore: args.exclude ? [args.exclude] : undefined,
+          ignore: ['**/node_modules/**', ...(args.exclude ? [args.exclude] : [])],
         });
 
     for (const file of files) {

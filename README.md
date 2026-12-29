@@ -75,7 +75,7 @@ Without an explicit provider configuration, CHAD uses its deterministic fake pro
 Requirements: Node.js 22+ and Bun.
 
 ```bash
-bun install
+npm ci
 bun run typecheck
 bun run lint
 bun run test

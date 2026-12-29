@@ -2,7 +2,7 @@
  * Regressions of the 2026-12-29 review, cycle 2: robustness.
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -74,6 +74,17 @@ describe('the search tool is bounded', () => {
     const result = await new GrepTool().call({ pattern: 'needle' }, context());
     expect(result.output).toContain('small.txt');
     expect(result.output).not.toContain('big.txt');
+  });
+});
+
+describe('the search tool skips the dependencies', () => {
+  it('does not search node_modules', async () => {
+    await mkdir(join(workspace, 'node_modules', 'pkg'), { recursive: true });
+    await writeFile(join(workspace, 'node_modules', 'pkg', 'index.js'), 'needle\n', 'utf-8');
+    await writeFile(join(workspace, 'main.ts'), 'needle\n', 'utf-8');
+    const result = await new GrepTool().call({ pattern: 'needle' }, context());
+    expect(result.output).toContain('main.ts');
+    expect(result.output).not.toContain('node_modules');
   });
 });
 

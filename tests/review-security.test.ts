@@ -143,7 +143,7 @@ describe('the shell tool does not hand the keys to a command', () => {
       );
       expect(result.output).toBe('[]\n');
     } finally {
-      delete process.env.CHAD_REVIEW_API_KEY;
+      Reflect.deleteProperty(process.env, 'CHAD_REVIEW_API_KEY');
     }
   });
 

@@ -48,7 +48,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install TypeScript application dependencies
-        run: npm install --no-package-lock
+        run: npm ci
 
       - name: Validate canonical application version
         id: version

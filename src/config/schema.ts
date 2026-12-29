@@ -18,18 +18,20 @@ export const ConfigSchema = z.object({
     .optional()
     .describe('Model provider (openai, anthropic, google, nvidia, lapisllm, fake)'),
   model: z.string().optional().describe('Model identifier'),
-  maxIterations: z.number().int().positive().default(10).describe('Maximum agent loop iterations'),
-  maxRequests: z.number().int().positive().default(20).describe('Maximum model requests'),
-  maxToolCalls: z.number().int().positive().default(40).describe('Maximum tool calls'),
+  maxIterations: z.number().int().positive().max(1000).default(10).describe('Maximum agent loop iterations'),
+  maxRequests: z.number().int().positive().max(2000).default(20).describe('Maximum model requests'),
+  maxToolCalls: z.number().int().positive().max(5000).default(40).describe('Maximum tool calls'),
   maxWallClockSeconds: z
     .number()
     .positive()
+    .max(86_400)
     .default(600)
     .describe('Maximum wall-clock time in seconds'),
   maxOutputBytes: z
     .number()
     .int()
     .positive()
+    .max(10_000_000)
     .default(1_000_000)
     .describe('Maximum tool output bytes'),
   logLevel: LogLevelSchema.default('INFO').describe('Log level'),

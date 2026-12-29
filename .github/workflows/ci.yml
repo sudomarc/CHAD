@@ -27,7 +27,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install application dependencies
-        run: npm install --no-package-lock
+        run: npm ci
 
       - name: Type check
         run: npm run typecheck

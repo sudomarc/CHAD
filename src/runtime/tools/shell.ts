@@ -40,6 +40,51 @@ export const MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024;
 export const TERMINATION_GRACE_MS = 2000;
 
 /**
+ * The inherited variables that hold a secret.
+ *
+ * A command inherits the environment of CHAD, and the keys of the
+ * providers live there when they are not in the credential file. The
+ * output of the command goes to the model: a command that prints its
+ * environment would send the keys to the provider. The secret-shaped
+ * variables are therefore not inherited. A variable the user wants a
+ * command to have can still be given explicitly in `env`, where the
+ * permission prompt shows it.
+ */
+const SECRET_ENV_NAME =
+  /(^|_)(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|CREDENTIALS?)(_|$)/i;
+
+/**
+ * The supplied variables that change what a command executes.
+ *
+ * `LD_PRELOAD`, `NODE_OPTIONS` and their kin load code into the approved
+ * command: the command the user approves would not be the command that
+ * runs. They are refused in the `env` of a call.
+ */
+const EXECUTION_ENV_NAME =
+  /^(LD_|DYLD_|NODE_OPTIONS$|BASH_ENV$|ENV$|PYTHONSTARTUP$|RUBYOPT$|PERL5OPT$|GIT_SSH_COMMAND$|GIT_EXTERNAL_DIFF$)/;
+
+/** The environment of a command: the inherited one, without the secrets. */
+function commandEnvironment(
+  supplied: Record<string, string> | undefined
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!SECRET_ENV_NAME.test(name)) {
+      env[name] = value;
+    }
+  }
+  for (const [name, value] of Object.entries(supplied ?? {})) {
+    if (EXECUTION_ENV_NAME.test(name)) {
+      throw new Error(
+        `Refusing the environment variable '${name}': it changes what the command executes.`
+      );
+    }
+    env[name] = value;
+  }
+  return env;
+}
+
+/**
  * The output of a stream, bounded.
  *
  * The stream is always drained: a child that fills its pipe waits for
@@ -254,7 +299,7 @@ export class ShellTool extends BaseTool {
     return new Promise((resolve) => {
       const child = spawn(command, args, {
         cwd,
-        env: { ...process.env, ...env },
+        env: commandEnvironment(env),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 

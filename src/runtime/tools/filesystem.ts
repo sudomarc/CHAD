@@ -266,7 +266,10 @@ export class WriteTool extends BaseTool {
 
 const EditSchema = z.object({
   path: z.string().describe('Path to the file, relative to the workspace'),
-  oldString: z.string().describe('Text to replace (must match exactly, including whitespace)'),
+  oldString: z
+    .string()
+    .min(1)
+    .describe('Text to replace (must match exactly, including whitespace)'),
   newString: z.string().describe('Replacement text'),
   replaceAll: z.boolean().default(false).describe('Replace all occurrences'),
 });
@@ -307,9 +310,12 @@ export class EditTool extends BaseTool {
       };
     }
 
+    // The replacement is literal: a new string that holds `$$` or `$&`
+    // (a price, a shell variable, a regex) must land in the file as it
+    // was written, not as a substitution pattern of String.replace.
     const newContent = args.replaceAll
       ? content.split(args.oldString).join(args.newString)
-      : content.replace(args.oldString, args.newString);
+      : content.replace(args.oldString, () => args.newString);
 
     await writeFile(filePath, newContent, 'utf-8');
     return {
@@ -326,7 +332,7 @@ export class EditTool extends BaseTool {
 // ============================================================================
 
 const MultiEditItemSchema = z.object({
-  oldString: z.string(),
+  oldString: z.string().min(1),
   newString: z.string(),
   replaceAll: z.boolean().default(false),
 });
@@ -364,11 +370,19 @@ export class MultiEditTool extends BaseTool {
           error: `Edit ${i + 1}: old string not found in ${args.path}`,
         };
       }
-      if (edit.replaceAll) {
-        content = content.split(edit.oldString).join(edit.newString);
-      } else {
-        content = content.replace(edit.oldString, edit.newString);
+      const occurrences = content.split(edit.oldString).length - 1;
+      if (occurrences > 1 && !edit.replaceAll) {
+        return {
+          toolCallId: '' as ToolCallId,
+          name: this.spec.name,
+          error: `Edit ${i + 1}: multiple occurrences found (${occurrences}). Use replaceAll: true or provide more context.`,
+        };
       }
+      // Literal replacement, like the edit tool: `$$` and `$&` in the new
+      // string are text, not substitution patterns.
+      content = edit.replaceAll
+        ? content.split(edit.oldString).join(edit.newString)
+        : content.replace(edit.oldString, () => edit.newString);
     }
 
     await writeFile(filePath, content, 'utf-8');
